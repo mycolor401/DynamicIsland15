@@ -1,5 +1,5 @@
 // ============================================================
-// DynamicIsland15 0.5.8
+// DynamicIsland15 0.5.10
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : NCNotificationShortLookViewController.viewWillAppear:
 //            所有含 screenshot 的方法（无参 void / 单 block，全局扫描）
@@ -846,12 +846,12 @@ static void DI15CheckPrefsChanged(void) {
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15PrefsDomain);
-        CGFloat w = DI15PrefFloat(@"islandWidth", gDI15IslandWidth);
-        CGFloat h = DI15PrefFloat(@"islandHeight", gDI15IslandHeight);
-        CGFloat t = DI15PrefFloat(@"islandTop", gDI15IslandTop);
-        CGFloat et = DI15PrefFloat(@"islandExpandedTop", gDI15ExpandedTop);
-        CGFloat d = DI15PrefFloat(@"notificationDuration", gDI15NotificationDuration);
-        int enabled = DI15PrefBool(@"enabled", YES) ? 1 : 0;
+        __block CGFloat w = DI15PrefFloat(@"islandWidth", gDI15IslandWidth);
+        __block CGFloat h = DI15PrefFloat(@"islandHeight", gDI15IslandHeight);
+        __block CGFloat t = DI15PrefFloat(@"islandTop", gDI15IslandTop);
+        __block CGFloat et = DI15PrefFloat(@"islandExpandedTop", gDI15ExpandedTop);
+        __block CGFloat d = DI15PrefFloat(@"notificationDuration", gDI15NotificationDuration);
+        __block int enabled = DI15PrefBool(@"enabled", YES) ? 1 : 0;
 
         dispatch_async(dispatch_get_main_queue(), ^{
             gDI15PrefsPolling = NO;
@@ -1124,7 +1124,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.8 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.10 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
