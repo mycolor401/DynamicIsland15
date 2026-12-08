@@ -28,7 +28,6 @@ static void DI15PrefWriteBool(NSString *key, BOOL value) {
     return _specifiers;
 }
 
-// 每次改值立即落盘，SpringBoard 侧每秒轮询一次即可读到新值
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15PrefsDomain);
@@ -42,6 +41,7 @@ static void DI15PrefWriteBool(NSString *key, BOOL value) {
     DI15PrefWriteNumber(@"notificationDuration", 5.0);
     DI15PrefWriteBool(@"enabled", YES);
     DI15PrefWriteBool(@"notifyEnabled", YES);
+    DI15PrefWriteBool(@"hideWhenCaptured", YES);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15PrefsDomain);
     [self reloadSpecifiers];
 }
