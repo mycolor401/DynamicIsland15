@@ -1,10 +1,10 @@
 // ============================================================
-// DynamicIsland15 0.2.0
+// DynamicIsland15 0.3.0
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : 仅 NCNotificationShortLookViewController 的 viewWillAppear:
 //            挂载前校验类存在 + 方法签名，不符则跳过并写日志
 // 进入时机 : constructor 登记 -> 3s 建窗口 -> 20s 兜底 -> 25s 装通知 hook
-// 尺寸     : 运行时参数，长按胶囊进校准模式（点 +3 宽，双击 +2 高，长按保存）
+// 设置     : 设置 App -> 灵动岛（prefs bundle）；SpringBoard 侧每秒轮询新值，无需 respring
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -98,11 +98,24 @@ static void DI15PrefSetFloat(NSString *key, CGFloat value) {
 static CGFloat gDI15IslandWidth  = 195.0;
 static CGFloat gDI15IslandHeight = 38.0;
 static CGFloat gDI15IslandTop    = -3.0;
+static CGFloat gDI15NotificationDuration = 5.0;
+
+// 上一轮读到的值，用于每秒比对新旧、变化才重排
+static CGFloat gDI15LastWidth  = -1.0;
+static CGFloat gDI15LastHeight = -1.0;
+static CGFloat gDI15LastTop    = -999.0;
+static int gDI15LastEnabled = -1;
 
 static void DI15LoadGeometryPrefs(void) {
     gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 195.0);
     gDI15IslandHeight = DI15PrefFloat(@"islandHeight", 38.0);
     gDI15IslandTop    = DI15PrefFloat(@"islandTop", -3.0);
+    gDI15NotificationDuration = DI15PrefFloat(@"notificationDuration", 5.0);
+    if (gDI15NotificationDuration < 1.0) gDI15NotificationDuration = 1.0;
+    if (gDI15NotificationDuration > 30.0) gDI15NotificationDuration = 30.0;
+    gDI15LastWidth = gDI15IslandWidth;
+    gDI15LastHeight = gDI15IslandHeight;
+    gDI15LastTop = gDI15IslandTop;
     if (gDI15IslandWidth < 120.0) gDI15IslandWidth = 120.0;
     if (gDI15IslandWidth > 320.0) gDI15IslandWidth = 320.0;
     if (gDI15IslandHeight < 28.0) gDI15IslandHeight = 28.0;
@@ -114,7 +127,7 @@ static void DI15LoadGeometryPrefs(void) {
 typedef void (^DI15NowPlayingHandler)(CFDictionaryRef information);
 typedef void (*DI15GetNowPlayingInfoFn)(dispatch_queue_t queue, DI15NowPlayingHandler handler);
 typedef void (*DI15RegisterNowPlayingFn)(dispatch_queue_t queue);
-typedef Boolean (*DI15SendCommandFn)(unsigned int command, id userInfo);
+typedef void (*DI15SendCommandFn)(unsigned int command, id userInfo);
 
 static void *gDI15MRHandle = NULL;
 static DI15GetNowPlayingInfoFn gDI15GetNowPlayingInfo = NULL;
@@ -255,6 +268,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
     _subtitleLabel.text = subtitle;
     _artworkView.image = image;
     _artworkWrap.hidden = (image == nil);
+    [self setNeedsLayout];
 }
 
 - (void)updateClockIfIdle {
@@ -278,7 +292,8 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _artworkWrap.layer.cornerRadius = side * 0.25;
         _artworkView.frame = _artworkWrap.bounds;
 
-        CGFloat textX = 16.0 + side + 12.0;
+        // 没有图标时不占位，文字直接从左边开始
+        CGFloat textX = _artworkWrap.hidden ? 18.0 : (16.0 + side + 12.0);
         CGFloat textW = w - textX - 16.0;
         if (textW < 40.0) textW = 40.0;
         _titleLabel.frame = CGRectMake(textX, h / 2.0 - 16.0, textW, 19.0);
@@ -520,10 +535,40 @@ static NSString *DI15SafeString(id value) {
     return nil;
 }
 
-static void DI15ExtractNotification(id request, NSString **titleOut, NSString **messageOut, UIImage **iconOut) {
+// 用 UIKit 私有的 App 图标接口取图标；拿不到返回 nil
+typedef UIImage *(*DI15AppIconFn)(id, SEL, NSString *, int, CGFloat);
+
+static UIImage *DI15AppIconForBundle(NSString *bundleID) {
+    if (bundleID.length == 0) return nil;
+
+    static SEL iconSel = NULL;
+    static DI15AppIconFn iconFn = NULL;
+    static BOOL resolved = NO;
+    if (!resolved) {
+        resolved = YES;
+        iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+        if (iconSel && [[UIImage class] respondsToSelector:iconSel]) {
+            Method m = class_getClassMethod([UIImage class], iconSel);
+            if (m) iconFn = (DI15AppIconFn)method_getImplementation(m);
+        }
+        DI15Log(@"App 图标接口 %s", iconFn ? "可用" : "不可用");
+    }
+    if (!iconFn) return nil;
+
+    UIImage *icon = nil;
+    @try {
+        icon = iconFn([UIImage class], iconSel, bundleID, 2, 3.0);
+    } @catch (__unused NSException *exception) {
+        icon = nil;
+    }
+    return icon;
+}
+
+static void DI15ExtractNotification(id request, NSString **titleOut, NSString **messageOut, UIImage **iconOut, NSString **bundleIDOut) {
     NSString *title = nil;
     NSString *message = nil;
     UIImage *icon = nil;
+    NSString *bundleID = nil;
 
     @try {
         id content = nil;
@@ -545,9 +590,12 @@ static void DI15ExtractNotification(id request, NSString **titleOut, NSString **
                 if ([iconObject isKindOfClass:[UIImage class]]) icon = iconObject;
             }
         }
-        if (title.length == 0 && [request respondsToSelector:@selector(sectionIdentifier)]) {
+        if ([request respondsToSelector:@selector(sectionIdentifier)]) {
             id section = [request performSelector:@selector(sectionIdentifier)];
-            if ([section isKindOfClass:[NSString class]]) title = section;
+            if ([section isKindOfClass:[NSString class]]) {
+                bundleID = section;
+                if (title.length == 0) title = section;
+            }
         }
     } @catch (NSException *exception) {
         DI15Log(@"提取通知异常: %@", exception);
@@ -556,6 +604,7 @@ static void DI15ExtractNotification(id request, NSString **titleOut, NSString **
     if (titleOut) *titleOut = title;
     if (messageOut) *messageOut = message;
     if (iconOut) *iconOut = icon;
+    if (bundleIDOut) *bundleIDOut = bundleID;
 }
 
 static void DI15ShowNotification(id request) {
@@ -563,12 +612,16 @@ static void DI15ShowNotification(id request) {
     NSString *title = nil;
     NSString *message = nil;
     UIImage *icon = nil;
-    DI15ExtractNotification(request, &title, &message, &icon);
+    NSString *bundleID = nil;
+    DI15ExtractNotification(request, &title, &message, &icon, &bundleID);
     if (title.length == 0 && message.length == 0) return;
 
-    DI15Log(@"通知接管 title=%@ msg=%@", title ?: @"(空)", message ?: @"(空)");
+    if (!icon) icon = DI15AppIconForBundle(bundleID);
+
+    DI15Log(@"通知接管 title=%@ msg=%@ icon=%@ bundle=%@",
+            title ?: @"(空)", message ?: @"(空)", icon ? @"有" : @"无", bundleID ?: @"?");
     [gDI15Capsule setTitle:title ?: @"通知" subtitle:message image:icon];
-    [gDI15Capsule showExpandedWithAutoCollapse:5.0];
+    [gDI15Capsule showExpandedWithAutoCollapse:gDI15NotificationDuration];
 }
 
 #pragma mark - 通知 hook
@@ -650,6 +703,51 @@ static void DI15Relayout(BOOL animated) {
     [gDI15Capsule layoutForWindowBounds:gDI15Window.bounds animated:animated];
 }
 
+// 设置页改完值后，SpringBoard 侧每秒比对一次，变了就立即重排
+static void DI15CheckPrefsChanged(void) {
+    if (!gDI15Window || !gDI15Capsule) return;
+
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15PrefsDomain);
+
+    int enabled = DI15PrefBool(@"enabled", YES) ? 1 : 0;
+    if (enabled != gDI15LastEnabled) {
+        gDI15LastEnabled = enabled;
+        gDI15Window.hidden = (enabled == 0);
+        DI15Log(@"prefs: enabled=%d", enabled);
+    }
+    if (!enabled) return;
+
+    CGFloat w = DI15PrefFloat(@"islandWidth", gDI15IslandWidth);
+    CGFloat h = DI15PrefFloat(@"islandHeight", gDI15IslandHeight);
+    CGFloat t = DI15PrefFloat(@"islandTop", gDI15IslandTop);
+    CGFloat d = DI15PrefFloat(@"notificationDuration", gDI15NotificationDuration);
+
+    if (w < 120.0) w = 120.0;
+    if (w > 320.0) w = 320.0;
+    if (h < 28.0) h = 28.0;
+    if (h > 72.0) h = 72.0;
+    if (d < 1.0) d = 1.0;
+    if (d > 30.0) d = 30.0;
+
+    gDI15NotificationDuration = d;
+
+    if (fabs(w - gDI15LastWidth) < 0.01 &&
+        fabs(h - gDI15LastHeight) < 0.01 &&
+        fabs(t - gDI15LastTop) < 0.01) {
+        return;
+    }
+
+    gDI15IslandWidth = w;
+    gDI15IslandHeight = h;
+    gDI15IslandTop = t;
+    gDI15LastWidth = w;
+    gDI15LastHeight = h;
+    gDI15LastTop = t;
+
+    DI15Log(@"prefs: 宽=%.0f 高=%.0f top=%.0f 停留=%.0f", w, h, t, d);
+    DI15Relayout(YES);
+}
+
 #pragma mark - 初始化
 
 static void DI15SetupUI(void) {
@@ -692,6 +790,7 @@ static void DI15SetupUI(void) {
     gDI15Window = win;
     gDI15Capsule = capsule;
     gDI15DidSetup = YES;
+    gDI15LastEnabled = 1;
 
     [capsule layoutForWindowBounds:win.bounds animated:NO];
 
@@ -703,6 +802,7 @@ static void DI15SetupUI(void) {
     if (!gDI15Ticker) {
         gDI15Ticker = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
             tick++;
+            DI15CheckPrefsChanged();
             if (gDI15Capsule) [gDI15Capsule updateClockIfIdle];
             if (tick % 5 == 0) DI15RequestNowPlaying();
         }];
@@ -734,7 +834,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.2.0 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.3.0 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {

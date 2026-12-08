@@ -1,9 +1,9 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.2.0
+Version: 0.3.0
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。通知走岛（NCNotificationShortLookViewController 接管，挂载前校验签名）。长按胶囊校准宽高，横竖屏自适应。
+Description: iOS 15 灵动岛。设置面板可调宽高/位置/通知时长；通知走岛并带 App 图标；横竖屏自适应。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
-Depends: mobilesubstrate, firmware (>= 15.0)
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
