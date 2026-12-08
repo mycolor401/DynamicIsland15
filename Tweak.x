@@ -1,5 +1,5 @@
 // ============================================================
-// DynamicIsland15 0.5.7
+// DynamicIsland15 0.5.8
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : NCNotificationShortLookViewController.viewWillAppear:
 //            所有含 screenshot 的方法（无参 void / 单 block，全局扫描）
@@ -220,6 +220,8 @@ typedef NS_ENUM(NSInteger, DI15State) {
     UIButton *_prevButton;
     UIButton *_playButton;
     UIButton *_nextButton;
+    UITapGestureRecognizer *_singleTap;
+    UITapGestureRecognizer *_doubleTap;
     NSTimer *_collapseTimer;
     BOOL _calibrating;
     NSInteger _calibrationTaps;
@@ -233,15 +235,15 @@ typedef NS_ENUM(NSInteger, DI15State) {
         self.layer.masksToBounds = YES;
         self.userInteractionEnabled = YES;
 
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                             action:@selector(handleTapGesture:)];
-        [self addGestureRecognizer:tap];
+        // 单击常驻；双击只在校准模式临时挂上
+        // 常驻双击会让每次单击都等 0.35s（等双击失败），手感明显发滞
+        _singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                             action:@selector(handleTapGesture:)];
+        [self addGestureRecognizer:_singleTap];
 
-        UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                                   action:@selector(handleDoubleTapGesture:)];
-        doubleTap.numberOfTapsRequired = 2;
-        [self addGestureRecognizer:doubleTap];
-        [tap requireGestureRecognizerToFail:doubleTap];
+        _doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                             action:@selector(handleDoubleTapGesture:)];
+        _doubleTap.numberOfTapsRequired = 2;
 
         UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                                             action:@selector(handleLongPress:)];
@@ -259,7 +261,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _artworkView.userInteractionEnabled = NO;
         [_artworkWrap addSubview:_artworkView];
 
-        // 拿不到封面时的占位音符，避免左侧空一块
+        // 拿不到封面时的占位音符
         _placeholderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _placeholderLabel.text = @"\u266a";
         _placeholderLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
@@ -342,7 +344,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
     _artworkView.hidden = (image == nil);
     _placeholderLabel.hidden = (image != nil);
     _artworkWrap.hidden = (title.length == 0);
-    // 有标题就不再显示中间的时间，否则两行字会叠在一起
     _idleLabel.hidden = (title.length > 0);
     [self setNeedsLayout];
 }
@@ -380,7 +381,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _artworkView.frame = _artworkWrap.bounds;
         _placeholderLabel.frame = _artworkWrap.bounds;
 
-        // 控制按钮占右侧固定宽度，文字区让出来
         CGFloat controlsW = self.showsMediaControls ? 114.0 : 0.0;
         _controlsWrap.hidden = !self.showsMediaControls;
         if (self.showsMediaControls) {
@@ -443,6 +443,8 @@ typedef NS_ENUM(NSInteger, DI15State) {
     if (!_calibrating) {
         _calibrating = YES;
         _calibrationTaps = 0;
+        [_singleTap requireGestureRecognizerToFail:_doubleTap];
+        [self addGestureRecognizer:_doubleTap];
         [self expandAnimated];
         [self applyCalibrationLabel];
         DI15Log(@"进入校准 当前 W=%.0f H=%.1f top=%.1f", gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
@@ -454,6 +456,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
     DI15PrefSetFloat(@"islandTop", gDI15IslandTop);
     DI15Log(@"校准保存 W=%.0f H=%.1f taps=%ld", gDI15IslandWidth, gDI15IslandHeight, (long)_calibrationTaps);
     _calibrating = NO;
+    [self removeGestureRecognizer:_doubleTap];
     [self setTitle:@"已保存" subtitle:[NSString stringWithFormat:@"宽 %.0f 高 %.1f", gDI15IslandWidth, gDI15IslandHeight] image:nil];
     [self collapseAnimated];
 }
@@ -503,10 +506,10 @@ typedef NS_ENUM(NSInteger, DI15State) {
     CGRect target = [self expandedFrameForBounds:self.window.bounds];
     [self setContentAlpha:0.0];
 
-    [UIView animateWithDuration:0.30
+    [UIView animateWithDuration:0.28
                           delay:0.0
-         usingSpringWithDamping:0.85
-          initialSpringVelocity:1.4
+         usingSpringWithDamping:0.86
+          initialSpringVelocity:1.6
                         options:(UIViewAnimationOptionBeginFromCurrentState |
                                  UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
@@ -514,8 +517,8 @@ typedef NS_ENUM(NSInteger, DI15State) {
         [self layoutIfNeeded];
     } completion:nil];
 
-    [UIView animateWithDuration:0.16
-                          delay:0.04
+    [UIView animateWithDuration:0.12
+                          delay:0.0
                         options:UIViewAnimationOptionCurveEaseOut
                      animations:^{
         [self setContentAlpha:1.0];
@@ -833,51 +836,63 @@ static void DI15Relayout(BOOL animated) {
     [gDI15Capsule layoutForWindowBounds:gDI15Window.bounds animated:animated];
 }
 
+// 设置轮询：磁盘读放后台队列，主线程只做比较和重排
+static BOOL gDI15PrefsPolling = NO;
+
 static void DI15CheckPrefsChanged(void) {
     if (!gDI15Window || !gDI15Capsule) return;
+    if (gDI15PrefsPolling) return;
+    gDI15PrefsPolling = YES;
 
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15PrefsDomain);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15PrefsDomain);
+        CGFloat w = DI15PrefFloat(@"islandWidth", gDI15IslandWidth);
+        CGFloat h = DI15PrefFloat(@"islandHeight", gDI15IslandHeight);
+        CGFloat t = DI15PrefFloat(@"islandTop", gDI15IslandTop);
+        CGFloat et = DI15PrefFloat(@"islandExpandedTop", gDI15ExpandedTop);
+        CGFloat d = DI15PrefFloat(@"notificationDuration", gDI15NotificationDuration);
+        int enabled = DI15PrefBool(@"enabled", YES) ? 1 : 0;
 
-    int enabled = DI15PrefBool(@"enabled", YES) ? 1 : 0;
-    if (enabled != gDI15LastEnabled) {
-        gDI15LastEnabled = enabled;
-        DI15Log(@"prefs: enabled=%d", enabled);
-    }
-    if (!enabled) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gDI15PrefsPolling = NO;
 
-    CGFloat w = DI15PrefFloat(@"islandWidth", gDI15IslandWidth);
-    CGFloat h = DI15PrefFloat(@"islandHeight", gDI15IslandHeight);
-    CGFloat t = DI15PrefFloat(@"islandTop", gDI15IslandTop);
-    CGFloat et = DI15PrefFloat(@"islandExpandedTop", gDI15ExpandedTop);
-    CGFloat d = DI15PrefFloat(@"notificationDuration", gDI15NotificationDuration);
+            if (!gDI15Window || !gDI15Capsule) return;
 
-    if (w < 120.0) w = 120.0;
-    if (w > 320.0) w = 320.0;
-    if (h < 28.0) h = 28.0;
-    if (h > 72.0) h = 72.0;
-    if (d < 1.0) d = 1.0;
-    if (d > 30.0) d = 30.0;
+            if (enabled != gDI15LastEnabled) {
+                gDI15LastEnabled = enabled;
+                DI15Log(@"prefs: enabled=%d", enabled);
+            }
+            if (!enabled) return;
 
-    gDI15NotificationDuration = d;
+            if (w < 120.0) w = 120.0;
+            if (w > 320.0) w = 320.0;
+            if (h < 28.0) h = 28.0;
+            if (h > 72.0) h = 72.0;
+            if (d < 1.0) d = 1.0;
+            if (d > 30.0) d = 30.0;
 
-    if (fabs(w - gDI15LastWidth) < 0.01 &&
-        fabs(h - gDI15LastHeight) < 0.01 &&
-        fabs(t - gDI15LastTop) < 0.01 &&
-        fabs(et - gDI15LastExpandedTop) < 0.01) {
-        return;
-    }
+            gDI15NotificationDuration = d;
 
-    gDI15IslandWidth = w;
-    gDI15IslandHeight = h;
-    gDI15IslandTop = t;
-    gDI15ExpandedTop = et;
-    gDI15LastWidth = w;
-    gDI15LastHeight = h;
-    gDI15LastTop = t;
-    gDI15LastExpandedTop = et;
+            if (fabs(w - gDI15LastWidth) < 0.01 &&
+                fabs(h - gDI15LastHeight) < 0.01 &&
+                fabs(t - gDI15LastTop) < 0.01 &&
+                fabs(et - gDI15LastExpandedTop) < 0.01) {
+                return;
+            }
 
-    DI15Log(@"prefs: 宽=%.0f 高=%.1f top=%.1f 展开top=%.0f 停留=%.0f", w, h, t, et, d);
-    DI15Relayout(YES);
+            gDI15IslandWidth = w;
+            gDI15IslandHeight = h;
+            gDI15IslandTop = t;
+            gDI15ExpandedTop = et;
+            gDI15LastWidth = w;
+            gDI15LastHeight = h;
+            gDI15LastTop = t;
+            gDI15LastExpandedTop = et;
+
+            DI15Log(@"prefs: 宽=%.0f 高=%.1f top=%.1f 展开top=%.0f 停留=%.0f", w, h, t, et, d);
+            DI15Relayout(YES);
+        });
+    });
 }
 
 static BOOL DI15IsScreenCaptured(void) {
@@ -1109,7 +1124,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.7 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.8 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {

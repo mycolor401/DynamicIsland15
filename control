@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.5.7
+Version: 0.5.8
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。展开卡片重排（不再叠时间、无封面时显占位音符）；截图/录屏隐藏可单独开关。
+Description: iOS 15 灵动岛。点击不再等双击超时；设置轮询移到后台队列；展开动画收紧。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
