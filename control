@@ -1,0 +1,9 @@
+Package: com.jdev.dynamicisland15
+Name: DynamicIsland15
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: iOS 15 灵动岛（SpringBoard 独立窗口实现，无 hook）。点击胶囊展开显示正在播放的音乐。
+Maintainer: iOS Developer <dev@example.com>
+Author: iOS Developer <dev@example.com>
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0)
