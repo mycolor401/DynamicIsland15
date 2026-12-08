@@ -1,4 +1,4 @@
-// DynamicIsland15 0.5.11 — 通知展示期间冻结媒体刷新
+// DynamicIsland15 0.5.12 — 只在横幅场景接管通知；VC 消失时恢复可见
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -571,7 +571,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 static DI15Window *gDI15Window = nil;
 static DI15CapsuleView *gDI15Capsule = nil;
-// 通知展示截止时间，用来挡住媒体刷新把通知内容顶掉
 static NSTimeInterval gDI15NotificationUntil = 0;
 static NSTimer *gDI15Ticker = nil;
 static BOOL gDI15DidSetup = NO;
@@ -760,6 +759,35 @@ static void DI15ShowNotification(id request) {
 @interface NCNotificationShortLookViewController : NCNotificationViewController
 @end
 
+// 通知中心 / 锁屏里的 ShortLook 也会走 viewWillAppear，
+// 在那里隐藏视图会让列表里的通知变透明，必须排除
+static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
+    if (!vc) return NO;
+
+    UIView *view = vc.view.superview;
+    while (view) {
+        NSString *cls = NSStringFromClass([view class]);
+        if ([cls containsString:@"NotificationList"] ||
+            [cls containsString:@"CoverSheet"] ||
+            [cls containsString:@"LongLook"]) {
+            return YES;
+        }
+        view = view.superview;
+    }
+
+    UIViewController *parent = vc.parentViewController;
+    while (parent) {
+        NSString *cls = NSStringFromClass([parent class]);
+        if ([cls containsString:@"NotificationList"] ||
+            [cls containsString:@"CoverSheet"] ||
+            [cls containsString:@"LongLook"]) {
+            return YES;
+        }
+        parent = parent.parentViewController;
+    }
+    return NO;
+}
+
 %group DI15NotificationHooks
 
 %hook NCNotificationShortLookViewController
@@ -769,12 +797,20 @@ static void DI15ShowNotification(id request) {
     @try {
         if (!DI15PrefBool(@"notifyEnabled", YES)) return;
 
+        // 通知中心 / 锁屏里不接管，只让横幅进岛
+        if (DI15IsNotificationCenterContext(self)) {
+            self.view.hidden = NO;
+            self.view.alpha = 1.0;
+            return;
+        }
+
         NCNotificationRequest *request = nil;
         if ([self respondsToSelector:@selector(notificationRequest)]) {
             request = [self notificationRequest];
         }
         if (!request) return;
 
+        // 只隐藏这个 VC 自己的视图，不碰系统 banner 容器
         self.view.hidden = YES;
         self.view.alpha = 0.0;
 
@@ -783,6 +819,16 @@ static void DI15ShowNotification(id request) {
         DI15Log(@"通知 hook 异常: %@", exception);
         self.view.hidden = NO;
         self.view.alpha = 1.0;
+    }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    @try {
+        // 横幅消失后把视图恢复，防止同一实例被复用时还是隐藏的
+        self.view.hidden = NO;
+        self.view.alpha = 1.0;
+    } @catch (__unused NSException *exception) {
     }
 }
 
@@ -811,6 +857,9 @@ static void DI15InstallNotificationHooks(void) {
     if (!DI15ClassResponds(cls, @selector(viewWillAppear:))) {
         DI15Log(@"通知 hook 跳过：viewWillAppear: 签名不匹配");
         return;
+    }
+    if (!DI15ClassResponds(cls, @selector(viewWillDisappear:))) {
+        DI15Log(@"通知 hook 提示：viewWillDisappear: 签名不符，跳过恢复逻辑");
     }
 
     gDI15HookedNotifications = YES;
@@ -1107,7 +1156,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.11 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.12 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
