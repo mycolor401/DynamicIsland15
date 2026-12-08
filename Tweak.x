@@ -1,10 +1,9 @@
 // ============================================================
-// DynamicIsland15 0.4.0
+// DynamicIsland15 0.5.0
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : 仅 NCNotificationShortLookViewController 的 viewWillAppear:
-//            挂载前校验类存在 + 方法签名，不符则跳过并写日志
-// 进入时机 : constructor 登记 -> 3s 建窗口 -> 20s 兜底 -> 25s 装通知 hook
-// 设置     : 设置 App -> 灵动岛；SpringBoard 侧每秒轮询新值，无需 respring
+// 进入时机 : constructor -> 3s 建窗口 -> 20s 兜底 -> 25s 装通知 hook
+// 新增     : 媒体控制按钮、录屏时隐藏、更硬的弹性动画
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -12,6 +11,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <stdarg.h>
 
@@ -130,7 +130,7 @@ static void DI15LoadGeometryPrefs(void) {
 typedef void (^DI15NowPlayingHandler)(CFDictionaryRef information);
 typedef void (*DI15GetNowPlayingInfoFn)(dispatch_queue_t queue, DI15NowPlayingHandler handler);
 typedef void (*DI15RegisterNowPlayingFn)(dispatch_queue_t queue);
-typedef void (*DI15SendCommandFn)(unsigned int command, id userInfo);
+typedef Boolean (*DI15SendCommandFn)(unsigned int command, id userInfo);
 
 static void *gDI15MRHandle = NULL;
 static DI15GetNowPlayingInfoFn gDI15GetNowPlayingInfo = NULL;
@@ -157,6 +157,20 @@ static void DI15LoadMediaRemote(void) {
     gDI15SendCommand = (DI15SendCommandFn)dlsym(gDI15MRHandle, "MRMediaRemoteSendCommand");
 }
 
+// 2 = 播放/暂停，4 = 下一首，5 = 上一首
+static void DI15SendMediaCommand(int command) {
+    if (!gDI15SendCommand) {
+        DI15Log(@"媒体命令 %d 跳过：MRMediaRemoteSendCommand 不可用", command);
+        return;
+    }
+    @try {
+        gDI15SendCommand((unsigned int)command, nil);
+        DI15Log(@"媒体命令 %d 已发送", command);
+    } @catch (__unused NSException *exception) {
+        DI15Log(@"媒体命令 %d 异常", command);
+    }
+}
+
 #pragma mark - 胶囊视图
 
 typedef NS_ENUM(NSInteger, DI15State) {
@@ -166,8 +180,12 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 @class DI15CapsuleView;
 
+static void DI15SendMediaCommand(int command);
+
 @interface DI15CapsuleView : UIView
 @property (nonatomic, assign) DI15State state;
+@property (nonatomic, assign) BOOL isPlaying;
+@property (nonatomic, assign) BOOL showsMediaControls;
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle image:(UIImage *)image;
 - (void)updateClockIfIdle;
 - (void)layoutForWindowBounds:(CGRect)bounds animated:(BOOL)animated;
@@ -176,6 +194,10 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 @interface DI15CapsuleView ()
 - (void)setContentAlpha:(CGFloat)alpha;
+- (UIButton *)controlButtonWithSymbol:(NSString *)symbol action:(SEL)action;
+- (void)handlePrevButton;
+- (void)handlePlayButton;
+- (void)handleNextButton;
 - (void)expandAnimated;
 - (void)collapseAnimated;
 - (void)handleTap;
@@ -193,6 +215,10 @@ typedef NS_ENUM(NSInteger, DI15State) {
     UILabel *_titleLabel;
     UILabel *_subtitleLabel;
     UILabel *_idleLabel;
+    UIView *_controlsWrap;
+    UIButton *_prevButton;
+    UIButton *_playButton;
+    UIButton *_nextButton;
     NSTimer *_collapseTimer;
     BOOL _calibrating;
     NSInteger _calibrationTaps;
@@ -202,7 +228,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor blackColor];
-        self.layer.cornerRadius = 19.0;
+        self.layer.cornerRadius = 18.0;
         self.layer.masksToBounds = YES;
         self.userInteractionEnabled = YES;
 
@@ -253,6 +279,18 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _idleLabel.userInteractionEnabled = NO;
         [self addSubview:_idleLabel];
 
+        _controlsWrap = [[UIView alloc] initWithFrame:CGRectZero];
+        _controlsWrap.userInteractionEnabled = YES;
+        _controlsWrap.hidden = YES;
+        [self addSubview:_controlsWrap];
+
+        _prevButton = [self controlButtonWithSymbol:@"backward.fill" action:@selector(handlePrevButton)];
+        _playButton = [self controlButtonWithSymbol:@"play.fill" action:@selector(handlePlayButton)];
+        _nextButton = [self controlButtonWithSymbol:@"forward.fill" action:@selector(handleNextButton)];
+        [_controlsWrap addSubview:_prevButton];
+        [_controlsWrap addSubview:_playButton];
+        [_controlsWrap addSubview:_nextButton];
+
         [self setContentAlpha:0.0];
         [self updateClockIfIdle];
     }
@@ -264,6 +302,36 @@ typedef NS_ENUM(NSInteger, DI15State) {
     _titleLabel.alpha = alpha;
     _subtitleLabel.alpha = alpha;
     _idleLabel.alpha = alpha;
+    _controlsWrap.alpha = alpha;
+}
+
+- (UIButton *)controlButtonWithSymbol:(NSString *)symbol action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *image = [UIImage systemImageNamed:symbol];
+    [button setImage:image forState:UIControlStateNormal];
+    button.tintColor = [UIColor whiteColor];
+    button.userInteractionEnabled = YES;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)setIsPlaying:(BOOL)isPlaying {
+    _isPlaying = isPlaying;
+    NSString *symbol = isPlaying ? @"pause.fill" : @"play.fill";
+    UIImage *image = [UIImage systemImageNamed:symbol];
+    if (image) [_playButton setImage:image forState:UIControlStateNormal];
+}
+
+- (void)handlePrevButton {
+    DI15SendMediaCommand(5);
+}
+
+- (void)handlePlayButton {
+    DI15SendMediaCommand(2);
+}
+
+- (void)handleNextButton {
+    DI15SendMediaCommand(4);
 }
 
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle image:(UIImage *)image {
@@ -271,7 +339,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
     _subtitleLabel.text = subtitle;
     _artworkView.image = image;
     _artworkWrap.hidden = (image == nil);
-    // 有无图标会改变文字起始位置，需要按新布局重排
     [self setNeedsLayout];
 }
 
@@ -303,9 +370,20 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _artworkWrap.layer.cornerRadius = side * 0.25;
         _artworkView.frame = _artworkWrap.bounds;
 
-        // 没有图标时不占位，文字直接从左边开始
+        CGFloat controlsW = self.showsMediaControls ? 108.0 : 0.0;
+        _controlsWrap.hidden = !self.showsMediaControls;
+        if (self.showsMediaControls) {
+            CGFloat bw = 32.0, gap = 4.0;
+            _controlsWrap.frame = CGRectMake(w - controlsW - 8.0, (h - 32.0) / 2.0, controlsW, 32.0);
+            _prevButton.frame = CGRectMake(0.0, 0.0, bw, 32.0);
+            _playButton.frame = CGRectMake(bw + gap, 0.0, bw, 32.0);
+            _nextButton.frame = CGRectMake((bw + gap) * 2.0, 0.0, bw, 32.0);
+        } else {
+            _controlsWrap.frame = CGRectZero;
+        }
+
         CGFloat textX = _artworkWrap.hidden ? 18.0 : (16.0 + side + 12.0);
-        CGFloat textW = w - textX - 16.0;
+        CGFloat textW = w - textX - 16.0 - controlsW;
         if (textW < 40.0) textW = 40.0;
         _titleLabel.frame = CGRectMake(textX, h / 2.0 - 16.0, textW, 19.0);
         _subtitleLabel.frame = CGRectMake(textX, h / 2.0 + 4.0, textW, 15.0);
@@ -316,6 +394,8 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _titleLabel.frame = CGRectZero;
         _subtitleLabel.frame = CGRectZero;
         _idleLabel.frame = CGRectZero;
+        _controlsWrap.frame = CGRectZero;
+        _controlsWrap.hidden = YES;
     }
 }
 
@@ -412,11 +492,10 @@ typedef NS_ENUM(NSInteger, DI15State) {
     CGRect target = [self expandedFrameForBounds:self.window.bounds];
     [self setContentAlpha:0.0];
 
-    // 先撑开容器，内容延迟淡入，观感上更像从刘海“长”出来
-    [UIView animateWithDuration:0.44
+    [UIView animateWithDuration:0.30
                           delay:0.0
-         usingSpringWithDamping:0.76
-          initialSpringVelocity:1.0
+         usingSpringWithDamping:0.85
+          initialSpringVelocity:1.4
                         options:(UIViewAnimationOptionBeginFromCurrentState |
                                  UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
@@ -424,8 +503,8 @@ typedef NS_ENUM(NSInteger, DI15State) {
         [self layoutIfNeeded];
     } completion:nil];
 
-    [UIView animateWithDuration:0.20
-                          delay:0.10
+    [UIView animateWithDuration:0.16
+                          delay:0.04
                         options:UIViewAnimationOptionCurveEaseOut
                      animations:^{
         [self setContentAlpha:1.0];
@@ -436,8 +515,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
     [_collapseTimer invalidate];
     _collapseTimer = nil;
 
-    // 内容先快速淡出，容器稍后回缩，避免内容跟着塌到左上角
-    [UIView animateWithDuration:0.14
+    [UIView animateWithDuration:0.10
                           delay:0.0
                         options:UIViewAnimationOptionCurveEaseIn
                      animations:^{
@@ -447,10 +525,10 @@ typedef NS_ENUM(NSInteger, DI15State) {
     self.state = DI15StateCollapsed;
     CGRect target = [self collapsedFrameForBounds:self.window.bounds];
 
-    [UIView animateWithDuration:0.40
-                          delay:0.06
-         usingSpringWithDamping:0.92
-          initialSpringVelocity:0.5
+    [UIView animateWithDuration:0.26
+                          delay:0.04
+         usingSpringWithDamping:0.90
+          initialSpringVelocity:1.2
                         options:(UIViewAnimationOptionBeginFromCurrentState |
                                  UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
@@ -506,9 +584,12 @@ static BOOL gDI15HookedNotifications = NO;
 
 #pragma mark - 媒体
 
-static void DI15ApplyMedia(NSString *title, NSString *artist, UIImage *artwork) {
+static void DI15ApplyMedia(NSString *title, NSString *artist, UIImage *artwork, BOOL playing) {
     if (!gDI15Capsule) return;
     [gDI15Capsule setTitle:title subtitle:artist image:artwork];
+    gDI15Capsule.isPlaying = playing;
+    gDI15Capsule.showsMediaControls = (title.length > 0);
+    [gDI15Capsule setNeedsLayout];
 }
 
 static void DI15RequestNowPlaying(void) {
@@ -517,7 +598,7 @@ static void DI15RequestNowPlaying(void) {
     gDI15GetNowPlayingInfo(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(CFDictionaryRef information) {
         if (!information) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                DI15ApplyMedia(nil, nil, nil);
+                DI15ApplyMedia(nil, nil, nil, NO);
             });
             return;
         }
@@ -525,10 +606,12 @@ static void DI15RequestNowPlaying(void) {
         CFStringRef kTitle = DI15MRKey("kMRMediaRemoteNowPlayingInfoTitle");
         CFStringRef kArtist = DI15MRKey("kMRMediaRemoteNowPlayingInfoArtist");
         CFStringRef kArtwork = DI15MRKey("kMRMediaRemoteNowPlayingInfoArtworkData");
+        CFStringRef kRate = DI15MRKey("kMRMediaRemoteNowPlayingInfoPlaybackRate");
 
         NSString *title = nil;
         NSString *artist = nil;
         NSData *artworkData = nil;
+        BOOL playing = NO;
         if (kTitle) {
             id v = info[(__bridge NSString *)kTitle];
             if ([v isKindOfClass:[NSString class]]) title = v;
@@ -541,11 +624,15 @@ static void DI15RequestNowPlaying(void) {
             id v = info[(__bridge NSString *)kArtwork];
             if ([v isKindOfClass:[NSData class]]) artworkData = v;
         }
+        if (kRate) {
+            id v = info[(__bridge NSString *)kRate];
+            if ([v isKindOfClass:[NSNumber class]]) playing = ([v doubleValue] > 0.01);
+        }
         UIImage *artwork = nil;
         if (artworkData.length > 0) artwork = [UIImage imageWithData:artworkData];
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            DI15ApplyMedia(title, artist, artwork);
+            DI15ApplyMedia(title, artist, artwork, playing);
         });
     });
 }
@@ -567,7 +654,6 @@ static NSString *DI15SafeString(id value) {
     return nil;
 }
 
-// 用 UIKit 私有的 App 图标接口取图标；拿不到返回 nil
 typedef UIImage *(*DI15AppIconFn)(id, SEL, NSString *, int, CGFloat);
 
 static UIImage *DI15AppIconForBundle(NSString *bundleID) {
@@ -652,6 +738,7 @@ static void DI15ShowNotification(id request) {
 
     DI15Log(@"通知接管 title=%@ msg=%@ icon=%@ bundle=%@",
             title ?: @"(空)", message ?: @"(空)", icon ? @"有" : @"无", bundleID ?: @"?");
+    gDI15Capsule.showsMediaControls = NO;
     [gDI15Capsule setTitle:title ?: @"通知" subtitle:message image:icon];
     [gDI15Capsule showExpandedWithAutoCollapse:gDI15NotificationDuration];
 }
@@ -735,7 +822,6 @@ static void DI15Relayout(BOOL animated) {
     [gDI15Capsule layoutForWindowBounds:gDI15Window.bounds animated:animated];
 }
 
-// 设置页改完值后，SpringBoard 侧每秒比对一次，变了就立即重排
 static void DI15CheckPrefsChanged(void) {
     if (!gDI15Window || !gDI15Capsule) return;
 
@@ -744,7 +830,6 @@ static void DI15CheckPrefsChanged(void) {
     int enabled = DI15PrefBool(@"enabled", YES) ? 1 : 0;
     if (enabled != gDI15LastEnabled) {
         gDI15LastEnabled = enabled;
-        gDI15Window.hidden = (enabled == 0);
         DI15Log(@"prefs: enabled=%d", enabled);
     }
     if (!enabled) return;
@@ -782,6 +867,36 @@ static void DI15CheckPrefsChanged(void) {
 
     DI15Log(@"prefs: 宽=%.0f 高=%.1f top=%.1f 展开top=%.0f 停留=%.0f", w, h, t, et, d);
     DI15Relayout(YES);
+}
+
+// UIScreen 的私有 isCaptured：录屏为 YES，普通截图检测不到
+static BOOL DI15IsScreenCaptured(void) {
+    static SEL captureSel = NULL;
+    static BOOL supported = NO;
+    static BOOL resolved = NO;
+    if (!resolved) {
+        resolved = YES;
+        captureSel = NSSelectorFromString(@"isCaptured");
+        supported = (captureSel != NULL) && [[UIScreen mainScreen] respondsToSelector:captureSel];
+        DI15Log(@"isCaptured 接口 %s", supported ? "可用" : "不可用");
+    }
+    if (!supported) return NO;
+    typedef BOOL (*DI15CaptureFn)(id, SEL);
+    return ((DI15CaptureFn)objc_msgSend)([UIScreen mainScreen], captureSel);
+}
+
+static void DI15ApplyVisibility(void) {
+    if (!gDI15Window) return;
+
+    BOOL enabled = (gDI15LastEnabled != 0);
+    BOOL hideOnCapture = DI15PrefBool(@"hideWhenCaptured", YES);
+    BOOL captured = hideOnCapture ? DI15IsScreenCaptured() : NO;
+    BOOL shouldHide = (!enabled) || captured;
+
+    if (gDI15Window.hidden != shouldHide) {
+        gDI15Window.hidden = shouldHide;
+        DI15Log(@"可见性 hidden=%d enabled=%d captured=%d", (int)shouldHide, (int)enabled, (int)captured);
+    }
 }
 
 #pragma mark - 初始化
@@ -839,6 +954,7 @@ static void DI15SetupUI(void) {
         gDI15Ticker = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
             tick++;
             DI15CheckPrefsChanged();
+            DI15ApplyVisibility();
             if (gDI15Capsule) [gDI15Capsule updateClockIfIdle];
             if (tick % 5 == 0) DI15RequestNowPlaying();
         }];
@@ -870,7 +986,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.4.0 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.0 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
