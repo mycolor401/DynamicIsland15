@@ -1,12 +1,11 @@
 // ============================================================
-// DynamicIsland15 0.1.0
+// DynamicIsland15 0.2.0
 // 目标进程 : SpringBoard (com.apple.springboard)
-// hook     : 无。不使用 Logos %hook，不调用任何 SpringBoard 私有类，
-//            只用自己的 UIWindow + UIKit 公共 API
-// 进入时机 : __attribute__((constructor)) 仅做登记；真正初始化在
-//            dispatch_after(3s, 主队列) 内完成，失败后 20s 再兜底一次，
-//            dispatch_once 保证只初始化一次
-// 日志     : NSLog + CFPreferences 域 com.jdev.dynamicisland15.diag
+// hook     : 仅 NCNotificationShortLookViewController 的 viewWillAppear:
+//            挂载前校验类存在 + 方法签名，不符则跳过并写日志
+// 进入时机 : constructor 登记 -> 3s 建窗口 -> 20s 兜底 -> 25s 装通知 hook
+// 尺寸     : 运行时参数，长按胶囊进校准模式（点 +3 宽，双击 +2 高，长按保存）
+// 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -18,7 +17,7 @@
 
 static NSString *const kDI15PrefsDomain = @"com.jdev.dynamicisland15";
 static NSString *const kDI15DiagDomain  = @"com.jdev.dynamicisland15.diag";
-static const NSInteger kDI15MaxLogLines = 100;
+static const NSInteger kDI15MaxLogLines = 120;
 
 #pragma mark - 日志
 
@@ -42,7 +41,7 @@ static void DI15Log(NSString *fmt, ...) {
 
     NSMutableArray<NSString *> *store = DI15LogStore();
     @synchronized (store) {
-        [store addObject:[NSString stringWithFormat:@"%.3f %@", CFAbsoluteTimeGetCurrent(), msg]];
+        [store addObject:[NSString stringWithFormat:@"%.1f %@", CFAbsoluteTimeGetCurrent(), msg]];
         while (store.count > (NSUInteger)kDI15MaxLogLines) {
             [store removeObjectAtIndex:0];
         }
@@ -54,7 +53,63 @@ static void DI15Log(NSString *fmt, ...) {
     }
 }
 
-#pragma mark - MediaRemote (dlopen，失败则静默降级)
+#pragma mark - 偏好
+
+static CGFloat DI15PrefFloat(NSString *key, CGFloat fallback) {
+    CFStringRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                              (__bridge CFStringRef)kDI15PrefsDomain);
+    CGFloat result = fallback;
+    if (v) {
+        if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+            double d = 0;
+            if (CFNumberGetValue((CFNumberRef)v, kCFNumberDoubleType, &d)) result = (CGFloat)d;
+        }
+        CFRelease(v);
+    }
+    return result;
+}
+
+static BOOL DI15PrefBool(NSString *key, BOOL fallback) {
+    CFStringRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                              (__bridge CFStringRef)kDI15PrefsDomain);
+    BOOL result = fallback;
+    if (v) {
+        if (CFGetTypeID(v) == CFBooleanGetTypeID()) result = CFBooleanGetValue((CFBooleanRef)v);
+        else if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+            int n = 0;
+            CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n);
+            result = (n != 0);
+        }
+        CFRelease(v);
+    }
+    return result;
+}
+
+static void DI15PrefSetFloat(NSString *key, CGFloat value) {
+    CFStringRef domain = (__bridge CFStringRef)kDI15PrefsDomain;
+    CFNumberRef n = CFNumberCreate(NULL, kCFNumberDoubleType, &value);
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, n, domain);
+    CFRelease(n);
+    CFPreferencesAppSynchronize(domain);
+}
+
+#pragma mark - 尺寸配置
+
+static CGFloat gDI15IslandWidth  = 195.0;
+static CGFloat gDI15IslandHeight = 38.0;
+static CGFloat gDI15IslandTop    = -3.0;
+
+static void DI15LoadGeometryPrefs(void) {
+    gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 195.0);
+    gDI15IslandHeight = DI15PrefFloat(@"islandHeight", 38.0);
+    gDI15IslandTop    = DI15PrefFloat(@"islandTop", -3.0);
+    if (gDI15IslandWidth < 120.0) gDI15IslandWidth = 120.0;
+    if (gDI15IslandWidth > 320.0) gDI15IslandWidth = 320.0;
+    if (gDI15IslandHeight < 28.0) gDI15IslandHeight = 28.0;
+    if (gDI15IslandHeight > 72.0) gDI15IslandHeight = 72.0;
+}
+
+#pragma mark - MediaRemote
 
 typedef void (^DI15NowPlayingHandler)(CFDictionaryRef information);
 typedef void (*DI15GetNowPlayingInfoFn)(dispatch_queue_t queue, DI15NowPlayingHandler handler);
@@ -66,8 +121,6 @@ static DI15GetNowPlayingInfoFn gDI15GetNowPlayingInfo = NULL;
 static DI15RegisterNowPlayingFn gDI15RegisterNowPlaying = NULL;
 static DI15SendCommandFn gDI15SendCommand = NULL;
 
-// MediaRemote 的 kMRMediaRemoteNowPlayingInfo* 是 CFStringRef 变量，不是字符串字面量，
-// 必须 dlsym 取地址再解引用
 static CFStringRef DI15MRKey(const char *symbol) {
     if (!gDI15MRHandle) return NULL;
     void *addr = dlsym(gDI15MRHandle, symbol);
@@ -86,8 +139,6 @@ static void DI15LoadMediaRemote(void) {
     gDI15GetNowPlayingInfo = (DI15GetNowPlayingInfoFn)dlsym(gDI15MRHandle, "MRMediaRemoteGetNowPlayingInfo");
     gDI15RegisterNowPlaying = (DI15RegisterNowPlayingFn)dlsym(gDI15MRHandle, "MRMediaRemoteRegisterForNowPlayingNotifications");
     gDI15SendCommand = (DI15SendCommandFn)dlsym(gDI15MRHandle, "MRMediaRemoteSendCommand");
-    DI15Log(@"MediaRemote 载入 get=%p reg=%p cmd=%p", gDI15GetNowPlayingInfo,
-            gDI15RegisterNowPlaying, gDI15SendCommand);
 }
 
 #pragma mark - 胶囊视图
@@ -101,19 +152,23 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 @interface DI15CapsuleView : UIView
 @property (nonatomic, assign) DI15State state;
-@property (nonatomic, copy) NSString *nowPlayingTitle;
-@property (nonatomic, copy) NSString *nowPlayingArtist;
-@property (nonatomic, strong) UIImage *nowPlayingArtwork;
-- (void)updateClock;
-- (CGRect)frameForState:(DI15State)state;
-- (void)expandAnimated;
-- (void)collapseAnimated;
+- (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle image:(UIImage *)image;
+- (void)updateClockIfIdle;
+- (void)layoutForWindowBounds:(CGRect)bounds animated:(BOOL)animated;
+- (void)showExpandedWithAutoCollapse:(NSTimeInterval)delay;
 @end
 
 @interface DI15CapsuleView ()
-- (void)setExpandedContentVisible:(BOOL)visible;
-- (void)handleTap:(UITapGestureRecognizer *)gesture;
-- (void)scheduleAutoCollapse;
+- (void)setContentAlpha:(CGFloat)alpha;
+- (void)expandAnimated;
+- (void)collapseAnimated;
+- (void)handleTap;
+- (void)handleTapGesture:(UITapGestureRecognizer *)gesture;
+- (void)handleDoubleTapGesture:(UITapGestureRecognizer *)gesture;
+- (void)handleLongPress:(UILongPressGestureRecognizer *)gesture;
+- (void)applyCalibrationLabel;
+- (CGRect)collapsedFrameForBounds:(CGRect)bounds;
+- (CGRect)expandedFrameForBounds:(CGRect)bounds;
 @end
 
 @implementation DI15CapsuleView {
@@ -123,20 +178,32 @@ typedef NS_ENUM(NSInteger, DI15State) {
     UILabel *_subtitleLabel;
     UILabel *_idleLabel;
     NSTimer *_collapseTimer;
+    BOOL _calibrating;
+    NSInteger _calibrationTaps;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor blackColor];
-        self.layer.cornerRadius = 23.0;
+        self.layer.cornerRadius = 19.0;
         self.layer.masksToBounds = YES;
         self.userInteractionEnabled = YES;
-        self.accessibilityLabel = @"DynamicIsland15";
 
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                             action:@selector(handleTap:)];
+                                                                             action:@selector(handleTapGesture:)];
         [self addGestureRecognizer:tap];
+
+        UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                                   action:@selector(handleDoubleTapGesture:)];
+        doubleTap.numberOfTapsRequired = 2;
+        [self addGestureRecognizer:doubleTap];
+        [tap requireGestureRecognizerToFail:doubleTap];
+
+        UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                            action:@selector(handleLongPress:)];
+        press.minimumPressDuration = 0.8;
+        [self addGestureRecognizer:press];
 
         _artworkWrap = [[UIView alloc] initWithFrame:CGRectZero];
         _artworkWrap.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
@@ -157,7 +224,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
         [self addSubview:_titleLabel];
 
         _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _subtitleLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+        _subtitleLabel.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
         _subtitleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
         _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _subtitleLabel.userInteractionEnabled = NO;
@@ -170,17 +237,32 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _idleLabel.userInteractionEnabled = NO;
         [self addSubview:_idleLabel];
 
-        [self setExpandedContentVisible:NO];
-        [self updateClock];
+        [self setContentAlpha:0.0];
+        [self updateClockIfIdle];
     }
     return self;
 }
 
-- (void)setExpandedContentVisible:(BOOL)visible {
-    _artworkWrap.alpha = visible ? 1.0 : 0.0;
-    _titleLabel.alpha = visible ? 1.0 : 0.0;
-    _subtitleLabel.alpha = visible ? 1.0 : 0.0;
-    _idleLabel.alpha = visible ? 1.0 : 0.0;
+- (void)setContentAlpha:(CGFloat)alpha {
+    _artworkWrap.alpha = alpha;
+    _titleLabel.alpha = alpha;
+    _subtitleLabel.alpha = alpha;
+    _idleLabel.alpha = alpha;
+}
+
+- (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle image:(UIImage *)image {
+    _titleLabel.text = title;
+    _subtitleLabel.text = subtitle;
+    _artworkView.image = image;
+    _artworkWrap.hidden = (image == nil);
+}
+
+- (void)updateClockIfIdle {
+    if (_calibrating) return;
+    if (_titleLabel.text.length > 0) return;
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"HH:mm";
+    _idleLabel.text = [fmt stringFromDate:[NSDate date]];
 }
 
 - (void)layoutSubviews {
@@ -189,17 +271,19 @@ typedef NS_ENUM(NSInteger, DI15State) {
     CGFloat h = self.bounds.size.height;
 
     if (self.state == DI15StateExpanded) {
-        self.layer.cornerRadius = 32.0;
-        CGFloat side = 56.0;
-        _artworkWrap.frame = CGRectMake(18.0, (h - side) / 2.0, side, side);
-        _artworkWrap.layer.cornerRadius = 14.0;
+        self.layer.cornerRadius = MIN(32.0, h / 2.0);
+        CGFloat side = MIN(56.0, h - 24.0);
+        if (side < 24.0) side = 24.0;
+        _artworkWrap.frame = CGRectMake(16.0, (h - side) / 2.0, side, side);
+        _artworkWrap.layer.cornerRadius = side * 0.25;
         _artworkView.frame = _artworkWrap.bounds;
 
-        CGFloat textX = 18.0 + side + 14.0;
-        CGFloat textW = w - textX - 18.0;
-        _titleLabel.frame = CGRectMake(textX, h / 2.0 - 17.0, textW, 20.0);
-        _subtitleLabel.frame = CGRectMake(textX, h / 2.0 + 3.0, textW, 16.0);
-        _idleLabel.frame = CGRectMake(18.0, 0.0, w - 36.0, h);
+        CGFloat textX = 16.0 + side + 12.0;
+        CGFloat textW = w - textX - 16.0;
+        if (textW < 40.0) textW = 40.0;
+        _titleLabel.frame = CGRectMake(textX, h / 2.0 - 16.0, textW, 19.0);
+        _subtitleLabel.frame = CGRectMake(textX, h / 2.0 + 4.0, textW, 15.0);
+        _idleLabel.frame = CGRectMake(14.0, 0.0, w - 28.0, h);
     } else {
         self.layer.cornerRadius = h / 2.0;
         _artworkWrap.frame = CGRectZero;
@@ -209,60 +293,113 @@ typedef NS_ENUM(NSInteger, DI15State) {
     }
 }
 
-- (void)updateClock {
-    if (self.nowPlayingTitle.length > 0) return;
-    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"HH:mm";
-    _idleLabel.text = [fmt stringFromDate:[NSDate date]];
-}
-
-- (void)handleTap:(UITapGestureRecognizer *)gesture {
+- (void)handleTapGesture:(UITapGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateRecognized) return;
-    if (self.state == DI15StateCollapsed) {
-        [self expandAnimated];
-    } else {
-        [self collapseAnimated];
+    if (_calibrating) {
+        _calibrationTaps++;
+        gDI15IslandWidth += 3.0;
+        if (gDI15IslandWidth > 300.0) gDI15IslandWidth = 140.0;
+        [self layoutForWindowBounds:self.window.bounds animated:NO];
+        [self applyCalibrationLabel];
+        return;
     }
+    [self handleTap];
 }
 
-- (CGRect)frameForState:(DI15State)state {
-    CGSize screen = [UIScreen mainScreen].bounds.size;
-    if (state == DI15StateExpanded) {
-        CGFloat w = MIN(340.0, screen.width - 32.0);
-        CGFloat h = 104.0;
-        return CGRectMake(floor((screen.width - w) / 2.0), 22.0, w, h);
+- (void)handleDoubleTapGesture:(UITapGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateRecognized) return;
+    if (!_calibrating) return;
+    gDI15IslandHeight += 2.0;
+    if (gDI15IslandHeight > 64.0) gDI15IslandHeight = 30.0;
+    [self layoutForWindowBounds:self.window.bounds animated:NO];
+    [self applyCalibrationLabel];
+}
+
+- (void)handleTap {
+    if (self.state == DI15StateCollapsed) [self expandAnimated];
+    else [self collapseAnimated];
+}
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+
+    if (!_calibrating) {
+        _calibrating = YES;
+        _calibrationTaps = 0;
+        [self expandAnimated];
+        [self applyCalibrationLabel];
+        DI15Log(@"进入校准 当前 W=%.0f H=%.0f top=%.0f", gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
+        return;
     }
-    CGFloat w = floor(screen.width * 0.52);
-    CGFloat h = 46.0;
-    // y = -8：顶部两角超出屏幕，视觉上从状态栏顶部生长出来，正好包住刘海
-    return CGRectMake(floor((screen.width - w) / 2.0), -8.0, w, h);
+
+    DI15PrefSetFloat(@"islandWidth", gDI15IslandWidth);
+    DI15PrefSetFloat(@"islandHeight", gDI15IslandHeight);
+    DI15PrefSetFloat(@"islandTop", gDI15IslandTop);
+    DI15Log(@"校准保存 W=%.0f H=%.0f taps=%ld", gDI15IslandWidth, gDI15IslandHeight, (long)_calibrationTaps);
+    _calibrating = NO;
+    [self setTitle:@"已保存" subtitle:[NSString stringWithFormat:@"宽 %.0f 高 %.0f", gDI15IslandWidth, gDI15IslandHeight] image:nil];
+    [self collapseAnimated];
+}
+
+- (void)applyCalibrationLabel {
+    _titleLabel.text = [NSString stringWithFormat:@"宽 %.0f", gDI15IslandWidth];
+    _subtitleLabel.text = [NSString stringWithFormat:@"高 %.0f · 点+3 双击+2 长按存", gDI15IslandHeight];
+    _artworkWrap.hidden = YES;
+    _titleLabel.alpha = 1.0;
+    _subtitleLabel.alpha = 1.0;
+    _idleLabel.alpha = 0.0;
+}
+
+- (CGRect)collapsedFrameForBounds:(CGRect)bounds {
+    CGFloat w = gDI15IslandWidth;
+    CGFloat h = gDI15IslandHeight;
+    return CGRectMake(floor((bounds.size.width - w) / 2.0), gDI15IslandTop, w, h);
+}
+
+- (CGRect)expandedFrameForBounds:(CGRect)bounds {
+    CGFloat w = MIN(340.0, bounds.size.width - 32.0);
+    CGFloat h = 104.0;
+    return CGRectMake(floor((bounds.size.width - w) / 2.0), 20.0, w, h);
+}
+
+- (void)layoutForWindowBounds:(CGRect)bounds animated:(BOOL)animated {
+    CGRect target = (self.state == DI15StateExpanded) ? [self expandedFrameForBounds:bounds]
+                                                      : [self collapsedFrameForBounds:bounds];
+    if (animated) {
+        [UIView animateWithDuration:0.3 animations:^{
+            self.frame = target;
+            [self layoutIfNeeded];
+        }];
+    } else {
+        self.frame = target;
+        [self layoutIfNeeded];
+    }
 }
 
 - (void)expandAnimated {
     [_collapseTimer invalidate];
     _collapseTimer = nil;
     self.state = DI15StateExpanded;
-    [self setExpandedContentVisible:YES];
-    [self updateClock];
-    CGRect target = [self frameForState:DI15StateExpanded];
-    [UIView animateWithDuration:0.38
+    [self setContentAlpha:1.0];
+    [self updateClockIfIdle];
+    CGRect target = [self expandedFrameForBounds:self.window.bounds];
+    [UIView animateWithDuration:0.34
                           delay:0.0
-         usingSpringWithDamping:0.82
+         usingSpringWithDamping:0.84
           initialSpringVelocity:0.6
                         options:UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self.frame = target;
         [self layoutIfNeeded];
     } completion:nil];
-    [self scheduleAutoCollapse];
 }
 
 - (void)collapseAnimated {
     [_collapseTimer invalidate];
     _collapseTimer = nil;
     self.state = DI15StateCollapsed;
-    CGRect target = [self frameForState:DI15StateCollapsed];
-    [UIView animateWithDuration:0.38
+    CGRect target = [self collapsedFrameForBounds:self.window.bounds];
+    [UIView animateWithDuration:0.34
                           delay:0.0
          usingSpringWithDamping:0.9
           initialSpringVelocity:0.5
@@ -271,18 +408,19 @@ typedef NS_ENUM(NSInteger, DI15State) {
         self.frame = target;
         [self layoutIfNeeded];
     } completion:^(BOOL finished) {
-        [self setExpandedContentVisible:NO];
+        [self setContentAlpha:0.0];
     }];
 }
 
-- (void)scheduleAutoCollapse {
-    [_collapseTimer invalidate];
+- (void)showExpandedWithAutoCollapse:(NSTimeInterval)delay {
+    if (_calibrating) return;
+    [self expandAnimated];
     __weak DI15CapsuleView *weakSelf = self;
-    _collapseTimer = [NSTimer scheduledTimerWithTimeInterval:8.0
+    _collapseTimer = [NSTimer scheduledTimerWithTimeInterval:delay
                                                      repeats:NO
                                                        block:^(NSTimer *timer) {
         DI15CapsuleView *strongSelf = weakSelf;
-        if (strongSelf && strongSelf.state == DI15StateExpanded) {
+        if (strongSelf && strongSelf.state == DI15StateExpanded && !strongSelf->_calibrating) {
             [strongSelf collapseAnimated];
         }
     }];
@@ -302,7 +440,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 @implementation DI15Window
 
-// 只有点在胶囊上才接收触摸，其他区域全部穿透给 SpringBoard
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha < 0.01 || !self.capsule) return nil;
     CGPoint local = [self.capsule convertPoint:point fromView:self];
@@ -318,20 +455,13 @@ static DI15Window *gDI15Window = nil;
 static DI15CapsuleView *gDI15Capsule = nil;
 static NSTimer *gDI15Ticker = nil;
 static BOOL gDI15DidSetup = NO;
+static BOOL gDI15HookedNotifications = NO;
 
-#pragma mark - 媒体信息刷新
+#pragma mark - 媒体
 
-static void DI15ApplyNowPlaying(NSString *title, NSString *artist, UIImage *artwork) {
+static void DI15ApplyMedia(NSString *title, NSString *artist, UIImage *artwork) {
     if (!gDI15Capsule) return;
-    gDI15Capsule.nowPlayingTitle = title;
-    gDI15Capsule.nowPlayingArtist = artist;
-    gDI15Capsule.nowPlayingArtwork = artwork;
-    gDI15Capsule.accessibilityValue = title;
-}
-
-static UIImage *DI15ImageFromArtworkData(NSData *data) {
-    if (![data isKindOfClass:[NSData class]] || data.length == 0) return nil;
-    return [UIImage imageWithData:data];
+    [gDI15Capsule setTitle:title subtitle:artist image:artwork];
 }
 
 static void DI15RequestNowPlaying(void) {
@@ -340,7 +470,7 @@ static void DI15RequestNowPlaying(void) {
     gDI15GetNowPlayingInfo(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(CFDictionaryRef information) {
         if (!information) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                DI15ApplyNowPlaying(nil, nil, nil);
+                DI15ApplyMedia(nil, nil, nil);
             });
             return;
         }
@@ -364,9 +494,11 @@ static void DI15RequestNowPlaying(void) {
             id v = info[(__bridge NSString *)kArtwork];
             if ([v isKindOfClass:[NSData class]]) artworkData = v;
         }
+        UIImage *artwork = nil;
+        if (artworkData.length > 0) artwork = [UIImage imageWithData:artworkData];
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            DI15ApplyNowPlaying(title, artist, DI15ImageFromArtworkData(artworkData));
+            DI15ApplyMedia(title, artist, artwork);
         });
     });
 }
@@ -381,6 +513,143 @@ static void DI15MediaChangedCallback(CFNotificationCenterRef center,
     });
 }
 
+#pragma mark - 通知内容
+
+static NSString *DI15SafeString(id value) {
+    if ([value isKindOfClass:[NSString class]] && [(NSString *)value length] > 0) return value;
+    return nil;
+}
+
+static void DI15ExtractNotification(id request, NSString **titleOut, NSString **messageOut, UIImage **iconOut) {
+    NSString *title = nil;
+    NSString *message = nil;
+    UIImage *icon = nil;
+
+    @try {
+        id content = nil;
+        if ([request respondsToSelector:@selector(content)]) {
+            content = [request performSelector:@selector(content)];
+        }
+        if (content) {
+            if ([content respondsToSelector:@selector(title)]) {
+                title = DI15SafeString([content performSelector:@selector(title)]);
+            }
+            if ([content respondsToSelector:@selector(message)]) {
+                message = DI15SafeString([content performSelector:@selector(message)]);
+            }
+            if (message.length == 0 && [content respondsToSelector:@selector(header)]) {
+                message = DI15SafeString([content performSelector:@selector(header)]);
+            }
+            if ([content respondsToSelector:@selector(icon)]) {
+                id iconObject = [content performSelector:@selector(icon)];
+                if ([iconObject isKindOfClass:[UIImage class]]) icon = iconObject;
+            }
+        }
+        if (title.length == 0 && [request respondsToSelector:@selector(sectionIdentifier)]) {
+            id section = [request performSelector:@selector(sectionIdentifier)];
+            if ([section isKindOfClass:[NSString class]]) title = section;
+        }
+    } @catch (NSException *exception) {
+        DI15Log(@"提取通知异常: %@", exception);
+    }
+
+    if (titleOut) *titleOut = title;
+    if (messageOut) *messageOut = message;
+    if (iconOut) *iconOut = icon;
+}
+
+static void DI15ShowNotification(id request) {
+    if (!gDI15Capsule) return;
+    NSString *title = nil;
+    NSString *message = nil;
+    UIImage *icon = nil;
+    DI15ExtractNotification(request, &title, &message, &icon);
+    if (title.length == 0 && message.length == 0) return;
+
+    DI15Log(@"通知接管 title=%@ msg=%@", title ?: @"(空)", message ?: @"(空)");
+    [gDI15Capsule setTitle:title ?: @"通知" subtitle:message image:icon];
+    [gDI15Capsule showExpandedWithAutoCollapse:5.0];
+}
+
+#pragma mark - 通知 hook
+
+@interface NCNotificationRequest : NSObject
+@property (nonatomic, readonly) id content;
+@property (nonatomic, readonly) NSString *sectionIdentifier;
+@end
+
+@interface NCNotificationViewController : UIViewController
+@property (nonatomic, copy) NCNotificationRequest *notificationRequest;
+@end
+
+@interface NCNotificationShortLookViewController : NCNotificationViewController
+@end
+
+%group DI15NotificationHooks
+
+%hook NCNotificationShortLookViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    @try {
+        if (!DI15PrefBool(@"notifyEnabled", YES)) return;
+
+        NCNotificationRequest *request = nil;
+        if ([self respondsToSelector:@selector(notificationRequest)]) {
+            request = [self notificationRequest];
+        }
+        if (!request) return;
+
+        self.view.hidden = YES;
+        self.view.alpha = 0.0;
+
+        DI15ShowNotification(request);
+    } @catch (NSException *exception) {
+        DI15Log(@"通知 hook 异常: %@", exception);
+        self.view.hidden = NO;
+        self.view.alpha = 1.0;
+    }
+}
+
+%end
+
+%end
+
+static BOOL DI15ClassResponds(Class cls, SEL sel) {
+    if (!cls) return NO;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc) return NO;
+    if (strncmp(enc, "v20@0:8", 7) != 0) return NO;
+    return (enc[7] == 'B' || enc[7] == 'c');
+}
+
+static void DI15InstallNotificationHooks(void) {
+    if (gDI15HookedNotifications) return;
+
+    Class cls = objc_getClass("NCNotificationShortLookViewController");
+    if (!cls) {
+        DI15Log(@"通知 hook 跳过：NCNotificationShortLookViewController 不存在");
+        return;
+    }
+    if (!DI15ClassResponds(cls, @selector(viewWillAppear:))) {
+        DI15Log(@"通知 hook 跳过：viewWillAppear: 签名不匹配");
+        return;
+    }
+
+    gDI15HookedNotifications = YES;
+    %init(DI15NotificationHooks);
+    DI15Log(@"通知 hook 已挂载");
+}
+
+#pragma mark - 布局
+
+static void DI15Relayout(BOOL animated) {
+    if (!gDI15Capsule || !gDI15Window) return;
+    [gDI15Capsule layoutForWindowBounds:gDI15Window.bounds animated:animated];
+}
+
 #pragma mark - 初始化
 
 static void DI15SetupUI(void) {
@@ -392,14 +661,16 @@ static void DI15SetupUI(void) {
     }
     if (gDI15Window || gDI15DidSetup) return;
 
-    Class windowClass = NSClassFromString(@"UIWindow");
-    if (!windowClass) {
-        DI15Log(@"UIWindow 类不存在，放弃（非 SpringBoard 进程？）");
+    if (!NSClassFromString(@"UIWindow")) {
+        DI15Log(@"UIWindow 不存在，放弃");
         return;
     }
 
+    DI15LoadGeometryPrefs();
     CGRect screen = [UIScreen mainScreen].bounds;
-    DI15Log(@"setup 开始 screen=%.0fx%.0f", screen.size.width, screen.size.height);
+    DI15Log(@"setup screen=%.0fx%.0f 宽=%.0f 高=%.0f top=%.0f",
+            screen.size.width, screen.size.height,
+            gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
 
     DI15Window *win = [[DI15Window alloc] initWithFrame:screen];
     win.windowLevel = UIWindowLevelStatusBar + 1;
@@ -413,7 +684,6 @@ static void DI15SetupUI(void) {
 
     DI15CapsuleView *capsule = [[DI15CapsuleView alloc] initWithFrame:CGRectZero];
     capsule.state = DI15StateCollapsed;
-    capsule.frame = [capsule frameForState:DI15StateCollapsed];
     [rootVC.view addSubview:capsule];
 
     win.capsule = capsule;
@@ -423,18 +693,17 @@ static void DI15SetupUI(void) {
     gDI15Capsule = capsule;
     gDI15DidSetup = YES;
 
-    DI15Log(@"window 已建立 level=%.0f scene=%@ hidden=%d capsule=%@",
-            win.windowLevel,
+    [capsule layoutForWindowBounds:win.bounds animated:NO];
+
+    DI15Log(@"window 建立 scene=%@ capsule=%@",
             win.windowScene ? NSStringFromClass([win.windowScene class]) : @"nil",
-            (int)win.hidden,
             NSStringFromCGRect(capsule.frame));
 
-    // 每 1 秒刷新时间；每 5 秒主动拉一次媒体信息（Darwin 通知不可靠时的兜底）
     __block NSInteger tick = 0;
     if (!gDI15Ticker) {
         gDI15Ticker = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
             tick++;
-            if (gDI15Capsule) [gDI15Capsule updateClock];
+            if (gDI15Capsule) [gDI15Capsule updateClockIfIdle];
             if (tick % 5 == 0) DI15RequestNowPlaying();
         }];
         [[NSRunLoop mainRunLoop] addTimer:gDI15Ticker forMode:NSRunLoopCommonModes];
@@ -447,8 +716,16 @@ static void DI15SetupUI(void) {
                                         CFSTR("kMRMediaRemoteNowPlayingInfoDidChangeNotification"),
                                         NULL,
                                         CFNotificationSuspensionBehaviorDeliverImmediately);
-        DI15Log(@"已注册播放信息变化通知");
     }
+
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(__unused NSNotification *note) {
+        if (!gDI15Window) return;
+        DI15Log(@"方向变化 bounds=%.0fx%.0f", gDI15Window.bounds.size.width, gDI15Window.bounds.size.height);
+        DI15Relayout(NO);
+    }];
 
     DI15RequestNowPlaying();
     DI15Log(@"setup 完成");
@@ -457,26 +734,29 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.1.0 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.2.0 载入 ==========");
         DI15LoadMediaRemote();
 
-        BOOL enabled = YES;
-        CFStringRef v = CFPreferencesCopyAppValue(CFSTR("enabled"), (__bridge CFStringRef)kDI15PrefsDomain);
-        if (v) {
-            enabled = CFBooleanGetValue((CFBooleanRef)v);
-            CFRelease(v);
+        if (!DI15PrefBool(@"enabled", YES)) {
+            DI15Log(@"enabled=0，不启动");
+            return;
         }
-        DI15Log(@"enabled=%d", (int)enabled);
-        if (!enabled) return;
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             DI15SetupUI();
         });
-        // 兜底：3 秒那次如果因为进程尚未就绪而失败，20 秒再试一次
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (!gDI15Window) DI15SetupUI();
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            @try {
+                DI15InstallNotificationHooks();
+            } @catch (NSException *exception) {
+                DI15Log(@"安装通知 hook 异常: %@", exception);
+            }
         });
     });
 }
