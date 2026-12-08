@@ -1,8 +1,8 @@
 // ============================================================
-// DynamicIsland15 0.5.4
+// DynamicIsland15 0.5.5
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : NCNotificationShortLookViewController.viewWillAppear:
-//            SBScreenshotManager.saveScreenshotsWithCompletion: 等
+//            所有含 Screenshot 的方法（无参 void / 单 block，全局扫描）
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -18,7 +18,7 @@
 
 static NSString *const kDI15PrefsDomain = @"com.jdev.dynamicisland15";
 static NSString *const kDI15DiagDomain  = @"com.jdev.dynamicisland15.diag";
-static const NSInteger kDI15MaxLogLines = 160;
+static const NSInteger kDI15MaxLogLines = 200;
 
 #pragma mark - 日志
 
@@ -890,45 +890,51 @@ static void DI15ApplyVisibility(void) {
     }
 }
 
-#pragma mark - 截图时隐藏
+#pragma mark - 截图时隐藏（全局扫描截图入口）
 
 static NSMutableDictionary<NSString *, NSValue *> *gDI15ShotOrigIMPs = nil;
-static IMP gDI15ShotWithCompletionOrig = NULL;
 
 static void DI15ScreenshotHookIMP(id self, SEL _cmd) {
     NSString *name = NSStringFromSelector(_cmd);
+    DI15Log(@"截图入口触发(无参) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
         gDI15Window.hidden = YES;
-        DI15Log(@"截图：先隐藏岛 (%@)", name);
+        [CATransaction flush];
+        DI15Log(@"截图：隐藏岛");
     }
 
     NSValue *value = gDI15ShotOrigIMPs[name];
-    if (value) {
-        void (*orig)(id, SEL) = (void (*)(id, SEL))[value pointerValue];
-        if (orig) orig(self, _cmd);
-    }
+    void (*orig)(id, SEL) = value ? (void (*)(id, SEL))[value pointerValue] : NULL;
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        DI15ApplyVisibility();
+        if (orig) orig(self, _cmd);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            DI15ApplyVisibility();
+        });
     });
 }
 
 static void DI15ShotWithCompletionHook(id self, SEL _cmd, id completion) {
-    DI15Log(@"截图入口触发 %@", NSStringFromSelector(_cmd));
+    NSString *name = NSStringFromSelector(_cmd);
+    DI15Log(@"截图入口触发(block) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
         gDI15Window.hidden = YES;
         [CATransaction flush];
-        DI15Log(@"截图：隐藏岛并提交渲染");
+        DI15Log(@"截图：隐藏岛");
     }
 
-    if (gDI15ShotWithCompletionOrig) {
-        ((void (*)(id, SEL, id))gDI15ShotWithCompletionOrig)(self, _cmd, completion);
-    }
+    NSValue *value = gDI15ShotOrigIMPs[name];
+    void (*orig)(id, SEL, id) = value ? (void (*)(id, SEL, id))[value pointerValue] : NULL;
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        DI15ApplyVisibility();
+        if (orig) orig(self, _cmd, completion);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            DI15ApplyVisibility();
+        });
     });
 }
 
@@ -939,48 +945,52 @@ static void DI15InstallScreenshotHooks(void) {
 
     gDI15ShotOrigIMPs = [NSMutableDictionary dictionary];
 
-    NSArray<NSString *> *classNames = @[ @"SBScreenshotManager", @"SBScreenShotter", @"SBScreenFlash" ];
-    for (NSString *className in classNames) {
-        Class cls = objc_getClass([className UTF8String]);
-        if (!cls) {
-            DI15Log(@"截图类 %@ 不存在", className);
-            continue;
-        }
+    unsigned int classCount = 0;
+    Class *classes = objc_copyClassList(&classCount);
+    DI15Log(@"扫描 %u 个类找截图入口", classCount);
+
+    NSInteger hooked = 0;
+    for (unsigned int i = 0; i < classCount; i++) {
+        Class cls = classes[i];
+        const char *className = class_getName(cls);
+        if (!className) continue;
+
+        NSString *name = [NSString stringWithUTF8String:className];
+        if (![name containsString:@"Screen"] && ![name containsString:@"Shot"]) continue;
 
         unsigned int count = 0;
         Method *methods = class_copyMethodList(cls, &count);
-        DI15Log(@"%@ 共 %u 个实例方法", className, count);
-        for (unsigned int i = 0; i < count; i++) {
-            SEL sel = method_getName(methods[i]);
+        for (unsigned int j = 0; j < count; j++) {
+            SEL sel = method_getName(methods[j]);
             NSString *selectorName = NSStringFromSelector(sel);
-            const char *enc = method_getTypeEncoding(methods[i]);
-            DI15Log(@"  %@  %s", selectorName, enc ? enc : "?");
-
             if ([selectorName rangeOfString:@"creenshot" options:NSCaseInsensitiveSearch].location == NSNotFound) {
                 continue;
             }
+
+            const char *enc = method_getTypeEncoding(methods[j]);
             if (!enc) continue;
-            if (strncmp(enc, "v16@0:8", 7) != 0) continue;
 
             IMP orig = NULL;
-            MSHookMessageEx(cls, sel, (IMP)DI15ScreenshotHookIMP, &orig);
+            if (strncmp(enc, "v16@0:8", 7) == 0) {
+                MSHookMessageEx(cls, sel, (IMP)DI15ScreenshotHookIMP, &orig);
+            } else if (strncmp(enc, "v24@0:8@?16", 11) == 0) {
+                MSHookMessageEx(cls, sel, (IMP)DI15ShotWithCompletionHook, &orig);
+            } else {
+                DI15Log(@"跳过 %@ %@ 编码=%s", name, selectorName, enc);
+                continue;
+            }
+
             if (orig) {
                 gDI15ShotOrigIMPs[selectorName] = [NSValue valueWithPointer:orig];
-                DI15Log(@"已挂截图钩子 %@ %@", className, selectorName);
+                hooked++;
+                DI15Log(@"挂 %@ %@", name, selectorName);
             }
         }
         if (methods) free(methods);
-
-        SEL completionSel = NSSelectorFromString(@"saveScreenshotsWithCompletion:");
-        if (completionSel && [cls instancesRespondToSelector:completionSel]) {
-            IMP orig = NULL;
-            MSHookMessageEx(cls, completionSel, (IMP)DI15ShotWithCompletionHook, &orig);
-            if (orig) {
-                gDI15ShotWithCompletionOrig = orig;
-                DI15Log(@"已挂 %@ saveScreenshotsWithCompletion:", className);
-            }
-        }
     }
+    if (classes) free(classes);
+
+    DI15Log(@"截图 hook 完成，共 %ld 个", (long)hooked);
 }
 
 #pragma mark - 初始化
@@ -1070,7 +1080,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.4 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.5 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
