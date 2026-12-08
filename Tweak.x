@@ -1,5 +1,5 @@
 // ============================================================
-// DynamicIsland15 0.5.6
+// DynamicIsland15 0.5.7
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : NCNotificationShortLookViewController.viewWillAppear:
 //            所有含 screenshot 的方法（无参 void / 单 block，全局扫描）
@@ -212,6 +212,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
 @implementation DI15CapsuleView {
     UIView *_artworkWrap;
     UIImageView *_artworkView;
+    UILabel *_placeholderLabel;
     UILabel *_titleLabel;
     UILabel *_subtitleLabel;
     UILabel *_idleLabel;
@@ -258,16 +259,24 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _artworkView.userInteractionEnabled = NO;
         [_artworkWrap addSubview:_artworkView];
 
+        // 拿不到封面时的占位音符，避免左侧空一块
+        _placeholderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _placeholderLabel.text = @"\u266a";
+        _placeholderLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+        _placeholderLabel.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightSemibold];
+        _placeholderLabel.textAlignment = NSTextAlignmentCenter;
+        [_artworkWrap addSubview:_placeholderLabel];
+
         _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _titleLabel.textColor = [UIColor whiteColor];
-        _titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+        _titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
         _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _titleLabel.userInteractionEnabled = NO;
         [self addSubview:_titleLabel];
 
         _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _subtitleLabel.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
-        _subtitleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+        _subtitleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
         _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _subtitleLabel.userInteractionEnabled = NO;
         [self addSubview:_subtitleLabel];
@@ -330,13 +339,21 @@ typedef NS_ENUM(NSInteger, DI15State) {
     _titleLabel.text = title;
     _subtitleLabel.text = subtitle;
     _artworkView.image = image;
-    _artworkWrap.hidden = (image == nil);
+    _artworkView.hidden = (image == nil);
+    _placeholderLabel.hidden = (image != nil);
+    _artworkWrap.hidden = (title.length == 0);
+    // 有标题就不再显示中间的时间，否则两行字会叠在一起
+    _idleLabel.hidden = (title.length > 0);
     [self setNeedsLayout];
 }
 
 - (void)updateClockIfIdle {
     if (_calibrating) return;
-    if (_titleLabel.text.length > 0) return;
+    if (_titleLabel.text.length > 0) {
+        if (!_idleLabel.hidden) _idleLabel.hidden = YES;
+        return;
+    }
+    if (_idleLabel.hidden) _idleLabel.hidden = NO;
 
     static NSDateFormatter *clockFormatter = nil;
     if (!clockFormatter) {
@@ -355,21 +372,23 @@ typedef NS_ENUM(NSInteger, DI15State) {
     CGFloat h = self.bounds.size.height;
 
     if (self.state == DI15StateExpanded) {
-        self.layer.cornerRadius = MIN(32.0, h / 2.0);
+        self.layer.cornerRadius = MIN(28.0, h / 2.0);
         CGFloat side = MIN(56.0, h - 24.0);
         if (side < 24.0) side = 24.0;
         _artworkWrap.frame = CGRectMake(16.0, (h - side) / 2.0, side, side);
         _artworkWrap.layer.cornerRadius = side * 0.25;
         _artworkView.frame = _artworkWrap.bounds;
+        _placeholderLabel.frame = _artworkWrap.bounds;
 
-        CGFloat controlsW = self.showsMediaControls ? 108.0 : 0.0;
+        // 控制按钮占右侧固定宽度，文字区让出来
+        CGFloat controlsW = self.showsMediaControls ? 114.0 : 0.0;
         _controlsWrap.hidden = !self.showsMediaControls;
         if (self.showsMediaControls) {
-            CGFloat bw = 32.0, gap = 4.0;
-            _controlsWrap.frame = CGRectMake(w - controlsW - 8.0, (h - 32.0) / 2.0, controlsW, 32.0);
-            _prevButton.frame = CGRectMake(0.0, 0.0, bw, 32.0);
-            _playButton.frame = CGRectMake(bw + gap, 0.0, bw, 32.0);
-            _nextButton.frame = CGRectMake((bw + gap) * 2.0, 0.0, bw, 32.0);
+            CGFloat bw = 34.0, gap = 6.0;
+            _controlsWrap.frame = CGRectMake(w - controlsW - 6.0, (h - 34.0) / 2.0, controlsW, 34.0);
+            _prevButton.frame = CGRectMake(0.0, 0.0, bw, 34.0);
+            _playButton.frame = CGRectMake(bw + gap, 0.0, bw, 34.0);
+            _nextButton.frame = CGRectMake((bw + gap) * 2.0, 0.0, bw, 34.0);
         } else {
             _controlsWrap.frame = CGRectZero;
         }
@@ -456,7 +475,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 - (CGRect)expandedFrameForBounds:(CGRect)bounds {
     CGFloat w = MIN(340.0, bounds.size.width - 32.0);
-    CGFloat h = 104.0;
+    CGFloat h = 96.0;
     return CGRectMake(floor((bounds.size.width - w) / 2.0), gDI15ExpandedTop, w, h);
 }
 
@@ -1090,7 +1109,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.6 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.7 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
