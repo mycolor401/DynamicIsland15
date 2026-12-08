@@ -100,8 +100,9 @@ static void DI15WriteBool(NSString *key, BOOL value) {
     [specs addObject:[self numberSpecifier:@"停留时长（秒）" key:@"notificationDuration" def:5.0]];
 
     [specs addObject:[self groupSpecifier:@"录屏 / 截图"
-                                   footer:@"开启后，系统录屏时自动隐藏岛，停止录屏自动恢复。普通截图系统不给任何信号，岛仍会出现在截图里。"]];
+                                   footer:@"录屏时自动隐藏：系统录屏开始/结束时自动隐藏/恢复。\n截图时自动隐藏：按下截图键的瞬间先收起岛，拍完自动恢复（截图里看不到岛）。"]];
     [specs addObject:[self switchSpecifier:@"录屏时隐藏岛" key:@"hideWhenCaptured" def:YES]];
+    [specs addObject:[self switchSpecifier:@"截图时隐藏岛" key:@"hideWhenScreenshot" def:YES]];
 
     [specs addObject:[self groupSpecifier:@"工具" footer:@""]];
     PSSpecifier *reset = [PSSpecifier preferenceSpecifierNamed:@"恢复默认尺寸"
@@ -169,6 +170,7 @@ static void DI15WriteBool(NSString *key, BOOL value) {
     DI15WriteBool(@"enabled", YES);
     DI15WriteBool(@"notifyEnabled", YES);
     DI15WriteBool(@"hideWhenCaptured", YES);
+    DI15WriteBool(@"hideWhenScreenshot", YES);
     [self reloadSpecifiers];
 }
 
