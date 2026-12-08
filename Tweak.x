@@ -1,9 +1,9 @@
 // ============================================================
-// DynamicIsland15 0.5.0
+// DynamicIsland15 0.5.3
 // 目标进程 : SpringBoard (com.apple.springboard)
-// hook     : 仅 NCNotificationShortLookViewController 的 viewWillAppear:
-// 进入时机 : constructor -> 3s 建窗口 -> 20s 兜底 -> 25s 装通知 hook
-// 新增     : 媒体控制按钮、录屏时隐藏、更硬的弹性动画
+// hook     : NCNotificationShortLookViewController.viewWillAppear:（通知接管）
+//            SBScreenShotter 系列的 screenshot* 方法（截图时隐藏岛）
+// 进入时机 : constructor -> 3s 建窗口 -> 20s 兜底 -> 25s 通知 hook -> 30s 截图 hook
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -12,6 +12,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <substrate.h>
 #import <dlfcn.h>
 #import <stdarg.h>
 
@@ -157,6 +158,8 @@ static void DI15LoadMediaRemote(void) {
     gDI15SendCommand = (DI15SendCommandFn)dlsym(gDI15MRHandle, "MRMediaRemoteSendCommand");
 }
 
+static void DI15SendMediaCommand(int command);
+
 // 2 = 播放/暂停，4 = 下一首，5 = 上一首
 static void DI15SendMediaCommand(int command) {
     if (!gDI15SendCommand) {
@@ -179,8 +182,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
 };
 
 @class DI15CapsuleView;
-
-static void DI15SendMediaCommand(int command);
 
 @interface DI15CapsuleView : UIView
 @property (nonatomic, assign) DI15State state;
@@ -815,7 +816,7 @@ static void DI15InstallNotificationHooks(void) {
     DI15Log(@"通知 hook 已挂载");
 }
 
-#pragma mark - 布局
+#pragma mark - 布局与可见性
 
 static void DI15Relayout(BOOL animated) {
     if (!gDI15Capsule || !gDI15Window) return;
@@ -869,7 +870,6 @@ static void DI15CheckPrefsChanged(void) {
     DI15Relayout(YES);
 }
 
-// UIScreen 的私有 isCaptured：录屏为 YES，普通截图检测不到
 static BOOL DI15IsScreenCaptured(void) {
     static SEL captureSel = NULL;
     static BOOL supported = NO;
@@ -896,6 +896,73 @@ static void DI15ApplyVisibility(void) {
     if (gDI15Window.hidden != shouldHide) {
         gDI15Window.hidden = shouldHide;
         DI15Log(@"可见性 hidden=%d enabled=%d captured=%d", (int)shouldHide, (int)enabled, (int)captured);
+    }
+}
+
+#pragma mark - 截图时隐藏（hook SpringBoard 的截图器）
+
+static NSMutableDictionary<NSString *, NSValue *> *gDI15ShotOrigIMPs = nil;
+
+static void DI15ScreenshotHookIMP(id self, SEL _cmd) {
+    NSString *name = NSStringFromSelector(_cmd);
+    if (gDI15Window && !gDI15Window.hidden) {
+        gDI15Window.hidden = YES;
+        DI15Log(@"截图：先隐藏岛 (%@)", name);
+    }
+
+    NSValue *value = gDI15ShotOrigIMPs[name];
+    if (value) {
+        void (*orig)(id, SEL) = (void (*)(id, SEL))[value pointerValue];
+        if (orig) orig(self, _cmd);
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        DI15ApplyVisibility();
+    });
+}
+
+static void DI15InstallScreenshotHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+
+    gDI15ShotOrigIMPs = [NSMutableDictionary dictionary];
+
+    NSArray<NSString *> *classNames = @[ @"SBScreenShotter", @"SBScreenshotManager", @"SBScreenFlash" ];
+    for (NSString *className in classNames) {
+        Class cls = objc_getClass([className UTF8String]);
+        if (!cls) {
+            DI15Log(@"截图类 %@ 不存在", className);
+            continue;
+        }
+
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            SEL sel = method_getName(methods[i]);
+            NSString *selectorName = NSStringFromSelector(sel);
+            if ([selectorName rangeOfString:@"creenshot" options:NSCaseInsensitiveSearch].location == NSNotFound) {
+                continue;
+            }
+
+            const char *enc = method_getTypeEncoding(methods[i]);
+            if (!enc) continue;
+
+            // 只挂「无参数 + 返回 void」的，避免 ABI 错位
+            if (strncmp(enc, "v16@0:8", 7) != 0) {
+                DI15Log(@"跳过 %@ %@ 编码=%s", className, selectorName, enc);
+                continue;
+            }
+
+            IMP orig = NULL;
+            MSHookMessageEx(cls, sel, (IMP)DI15ScreenshotHookIMP, &orig);
+            if (orig) {
+                gDI15ShotOrigIMPs[selectorName] = [NSValue valueWithPointer:orig];
+                DI15Log(@"已挂截图钩子 %@ %@", className, selectorName);
+            }
+        }
+        if (methods) free(methods);
     }
 }
 
@@ -986,7 +1053,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.0 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.3 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
@@ -1008,6 +1075,14 @@ static void DI15Bootstrap(void) {
                 DI15InstallNotificationHooks();
             } @catch (NSException *exception) {
                 DI15Log(@"安装通知 hook 异常: %@", exception);
+            }
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            @try {
+                DI15InstallScreenshotHooks();
+            } @catch (NSException *exception) {
+                DI15Log(@"安装截图 hook 异常: %@", exception);
             }
         });
     });
