@@ -1,15 +1,15 @@
 // ============================================================
-// DynamicIsland15 0.5.3
+// DynamicIsland15 0.5.4
 // 目标进程 : SpringBoard (com.apple.springboard)
-// hook     : NCNotificationShortLookViewController.viewWillAppear:（通知接管）
-//            SBScreenShotter 系列的 screenshot* 方法（截图时隐藏岛）
-// 进入时机 : constructor -> 3s 建窗口 -> 20s 兜底 -> 25s 通知 hook -> 30s 截图 hook
+// hook     : NCNotificationShortLookViewController.viewWillAppear:
+//            SBScreenshotManager.saveScreenshotsWithCompletion: 等
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <substrate.h>
@@ -18,7 +18,7 @@
 
 static NSString *const kDI15PrefsDomain = @"com.jdev.dynamicisland15";
 static NSString *const kDI15DiagDomain  = @"com.jdev.dynamicisland15.diag";
-static const NSInteger kDI15MaxLogLines = 120;
+static const NSInteger kDI15MaxLogLines = 160;
 
 #pragma mark - 日志
 
@@ -160,7 +160,6 @@ static void DI15LoadMediaRemote(void) {
 
 static void DI15SendMediaCommand(int command);
 
-// 2 = 播放/暂停，4 = 下一首，5 = 上一首
 static void DI15SendMediaCommand(int command) {
     if (!gDI15SendCommand) {
         DI15Log(@"媒体命令 %d 跳过：MRMediaRemoteSendCommand 不可用", command);
@@ -323,17 +322,9 @@ typedef NS_ENUM(NSInteger, DI15State) {
     if (image) [_playButton setImage:image forState:UIControlStateNormal];
 }
 
-- (void)handlePrevButton {
-    DI15SendMediaCommand(5);
-}
-
-- (void)handlePlayButton {
-    DI15SendMediaCommand(2);
-}
-
-- (void)handleNextButton {
-    DI15SendMediaCommand(4);
-}
+- (void)handlePrevButton { DI15SendMediaCommand(5); }
+- (void)handlePlayButton { DI15SendMediaCommand(2); }
+- (void)handleNextButton { DI15SendMediaCommand(4); }
 
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle image:(UIImage *)image {
     _titleLabel.text = title;
@@ -899,9 +890,10 @@ static void DI15ApplyVisibility(void) {
     }
 }
 
-#pragma mark - 截图时隐藏（hook SpringBoard 的截图器）
+#pragma mark - 截图时隐藏
 
 static NSMutableDictionary<NSString *, NSValue *> *gDI15ShotOrigIMPs = nil;
+static IMP gDI15ShotWithCompletionOrig = NULL;
 
 static void DI15ScreenshotHookIMP(id self, SEL _cmd) {
     NSString *name = NSStringFromSelector(_cmd);
@@ -922,6 +914,24 @@ static void DI15ScreenshotHookIMP(id self, SEL _cmd) {
     });
 }
 
+static void DI15ShotWithCompletionHook(id self, SEL _cmd, id completion) {
+    DI15Log(@"截图入口触发 %@", NSStringFromSelector(_cmd));
+    if (gDI15Window && !gDI15Window.hidden) {
+        gDI15Window.hidden = YES;
+        [CATransaction flush];
+        DI15Log(@"截图：隐藏岛并提交渲染");
+    }
+
+    if (gDI15ShotWithCompletionOrig) {
+        ((void (*)(id, SEL, id))gDI15ShotWithCompletionOrig)(self, _cmd, completion);
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        DI15ApplyVisibility();
+    });
+}
+
 static void DI15InstallScreenshotHooks(void) {
     static BOOL done = NO;
     if (done) return;
@@ -929,7 +939,7 @@ static void DI15InstallScreenshotHooks(void) {
 
     gDI15ShotOrigIMPs = [NSMutableDictionary dictionary];
 
-    NSArray<NSString *> *classNames = @[ @"SBScreenShotter", @"SBScreenshotManager", @"SBScreenFlash" ];
+    NSArray<NSString *> *classNames = @[ @"SBScreenshotManager", @"SBScreenShotter", @"SBScreenFlash" ];
     for (NSString *className in classNames) {
         Class cls = objc_getClass([className UTF8String]);
         if (!cls) {
@@ -939,21 +949,18 @@ static void DI15InstallScreenshotHooks(void) {
 
         unsigned int count = 0;
         Method *methods = class_copyMethodList(cls, &count);
+        DI15Log(@"%@ 共 %u 个实例方法", className, count);
         for (unsigned int i = 0; i < count; i++) {
             SEL sel = method_getName(methods[i]);
             NSString *selectorName = NSStringFromSelector(sel);
+            const char *enc = method_getTypeEncoding(methods[i]);
+            DI15Log(@"  %@  %s", selectorName, enc ? enc : "?");
+
             if ([selectorName rangeOfString:@"creenshot" options:NSCaseInsensitiveSearch].location == NSNotFound) {
                 continue;
             }
-
-            const char *enc = method_getTypeEncoding(methods[i]);
             if (!enc) continue;
-
-            // 只挂「无参数 + 返回 void」的，避免 ABI 错位
-            if (strncmp(enc, "v16@0:8", 7) != 0) {
-                DI15Log(@"跳过 %@ %@ 编码=%s", className, selectorName, enc);
-                continue;
-            }
+            if (strncmp(enc, "v16@0:8", 7) != 0) continue;
 
             IMP orig = NULL;
             MSHookMessageEx(cls, sel, (IMP)DI15ScreenshotHookIMP, &orig);
@@ -963,6 +970,16 @@ static void DI15InstallScreenshotHooks(void) {
             }
         }
         if (methods) free(methods);
+
+        SEL completionSel = NSSelectorFromString(@"saveScreenshotsWithCompletion:");
+        if (completionSel && [cls instancesRespondToSelector:completionSel]) {
+            IMP orig = NULL;
+            MSHookMessageEx(cls, completionSel, (IMP)DI15ShotWithCompletionHook, &orig);
+            if (orig) {
+                gDI15ShotWithCompletionOrig = orig;
+                DI15Log(@"已挂 %@ saveScreenshotsWithCompletion:", className);
+            }
+        }
     }
 }
 
@@ -1053,7 +1070,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.3 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.4 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {

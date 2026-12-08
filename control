@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.5.3
+Version: 0.5.4
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。截图/录屏时自动隐藏；设置页可弹窗输入参数；展开卡片带播放/上一首/下一首。
+Description: iOS 15 灵动岛。截图/录屏自动隐藏（hook SBScreenshotManager）；设置页可弹窗输入；展开卡片带播放控制。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
