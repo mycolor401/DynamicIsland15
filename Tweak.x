@@ -1,10 +1,10 @@
 // ============================================================
-// DynamicIsland15 0.3.0
+// DynamicIsland15 0.4.0
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : 仅 NCNotificationShortLookViewController 的 viewWillAppear:
 //            挂载前校验类存在 + 方法签名，不符则跳过并写日志
 // 进入时机 : constructor 登记 -> 3s 建窗口 -> 20s 兜底 -> 25s 装通知 hook
-// 设置     : 设置 App -> 灵动岛（prefs bundle）；SpringBoard 侧每秒轮询新值，无需 respring
+// 设置     : 设置 App -> 灵动岛；SpringBoard 侧每秒轮询新值，无需 respring
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -95,31 +95,34 @@ static void DI15PrefSetFloat(NSString *key, CGFloat value) {
 
 #pragma mark - 尺寸配置
 
-static CGFloat gDI15IslandWidth  = 195.0;
-static CGFloat gDI15IslandHeight = 38.0;
+static CGFloat gDI15IslandWidth  = 160.0;
+static CGFloat gDI15IslandHeight = 36.5;
 static CGFloat gDI15IslandTop    = -3.0;
+static CGFloat gDI15ExpandedTop  = 20.0;
 static CGFloat gDI15NotificationDuration = 5.0;
 
-// 上一轮读到的值，用于每秒比对新旧、变化才重排
 static CGFloat gDI15LastWidth  = -1.0;
 static CGFloat gDI15LastHeight = -1.0;
 static CGFloat gDI15LastTop    = -999.0;
+static CGFloat gDI15LastExpandedTop = -999.0;
 static int gDI15LastEnabled = -1;
 
 static void DI15LoadGeometryPrefs(void) {
-    gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 195.0);
-    gDI15IslandHeight = DI15PrefFloat(@"islandHeight", 38.0);
+    gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 160.0);
+    gDI15IslandHeight = DI15PrefFloat(@"islandHeight", 36.5);
     gDI15IslandTop    = DI15PrefFloat(@"islandTop", -3.0);
+    gDI15ExpandedTop  = DI15PrefFloat(@"islandExpandedTop", 20.0);
     gDI15NotificationDuration = DI15PrefFloat(@"notificationDuration", 5.0);
     if (gDI15NotificationDuration < 1.0) gDI15NotificationDuration = 1.0;
     if (gDI15NotificationDuration > 30.0) gDI15NotificationDuration = 30.0;
-    gDI15LastWidth = gDI15IslandWidth;
-    gDI15LastHeight = gDI15IslandHeight;
-    gDI15LastTop = gDI15IslandTop;
     if (gDI15IslandWidth < 120.0) gDI15IslandWidth = 120.0;
     if (gDI15IslandWidth > 320.0) gDI15IslandWidth = 320.0;
     if (gDI15IslandHeight < 28.0) gDI15IslandHeight = 28.0;
     if (gDI15IslandHeight > 72.0) gDI15IslandHeight = 72.0;
+    gDI15LastWidth = gDI15IslandWidth;
+    gDI15LastHeight = gDI15IslandHeight;
+    gDI15LastTop = gDI15IslandTop;
+    gDI15LastExpandedTop = gDI15ExpandedTop;
 }
 
 #pragma mark - MediaRemote
@@ -268,15 +271,23 @@ typedef NS_ENUM(NSInteger, DI15State) {
     _subtitleLabel.text = subtitle;
     _artworkView.image = image;
     _artworkWrap.hidden = (image == nil);
+    // 有无图标会改变文字起始位置，需要按新布局重排
     [self setNeedsLayout];
 }
 
 - (void)updateClockIfIdle {
     if (_calibrating) return;
     if (_titleLabel.text.length > 0) return;
-    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"HH:mm";
-    _idleLabel.text = [fmt stringFromDate:[NSDate date]];
+
+    static NSDateFormatter *clockFormatter = nil;
+    if (!clockFormatter) {
+        clockFormatter = [[NSDateFormatter alloc] init];
+        clockFormatter.dateFormat = @"HH:mm";
+    }
+    NSString *now = [clockFormatter stringFromDate:[NSDate date]];
+    if (![_idleLabel.text isEqualToString:now]) {
+        _idleLabel.text = now;
+    }
 }
 
 - (void)layoutSubviews {
@@ -343,22 +354,22 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _calibrationTaps = 0;
         [self expandAnimated];
         [self applyCalibrationLabel];
-        DI15Log(@"进入校准 当前 W=%.0f H=%.0f top=%.0f", gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
+        DI15Log(@"进入校准 当前 W=%.0f H=%.1f top=%.1f", gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
         return;
     }
 
     DI15PrefSetFloat(@"islandWidth", gDI15IslandWidth);
     DI15PrefSetFloat(@"islandHeight", gDI15IslandHeight);
     DI15PrefSetFloat(@"islandTop", gDI15IslandTop);
-    DI15Log(@"校准保存 W=%.0f H=%.0f taps=%ld", gDI15IslandWidth, gDI15IslandHeight, (long)_calibrationTaps);
+    DI15Log(@"校准保存 W=%.0f H=%.1f taps=%ld", gDI15IslandWidth, gDI15IslandHeight, (long)_calibrationTaps);
     _calibrating = NO;
-    [self setTitle:@"已保存" subtitle:[NSString stringWithFormat:@"宽 %.0f 高 %.0f", gDI15IslandWidth, gDI15IslandHeight] image:nil];
+    [self setTitle:@"已保存" subtitle:[NSString stringWithFormat:@"宽 %.0f 高 %.1f", gDI15IslandWidth, gDI15IslandHeight] image:nil];
     [self collapseAnimated];
 }
 
 - (void)applyCalibrationLabel {
     _titleLabel.text = [NSString stringWithFormat:@"宽 %.0f", gDI15IslandWidth];
-    _subtitleLabel.text = [NSString stringWithFormat:@"高 %.0f · 点+3 双击+2 长按存", gDI15IslandHeight];
+    _subtitleLabel.text = [NSString stringWithFormat:@"高 %.1f · 点+3 双击+2 长按存", gDI15IslandHeight];
     _artworkWrap.hidden = YES;
     _titleLabel.alpha = 1.0;
     _subtitleLabel.alpha = 1.0;
@@ -374,7 +385,7 @@ typedef NS_ENUM(NSInteger, DI15State) {
 - (CGRect)expandedFrameForBounds:(CGRect)bounds {
     CGFloat w = MIN(340.0, bounds.size.width - 32.0);
     CGFloat h = 104.0;
-    return CGRectMake(floor((bounds.size.width - w) / 2.0), 20.0, w, h);
+    return CGRectMake(floor((bounds.size.width - w) / 2.0), gDI15ExpandedTop, w, h);
 }
 
 - (void)layoutForWindowBounds:(CGRect)bounds animated:(BOOL)animated {
@@ -394,37 +405,58 @@ typedef NS_ENUM(NSInteger, DI15State) {
 - (void)expandAnimated {
     [_collapseTimer invalidate];
     _collapseTimer = nil;
-    self.state = DI15StateExpanded;
-    [self setContentAlpha:1.0];
+
     [self updateClockIfIdle];
+    self.state = DI15StateExpanded;
+
     CGRect target = [self expandedFrameForBounds:self.window.bounds];
-    [UIView animateWithDuration:0.34
+    [self setContentAlpha:0.0];
+
+    // 先撑开容器，内容延迟淡入，观感上更像从刘海“长”出来
+    [UIView animateWithDuration:0.44
                           delay:0.0
-         usingSpringWithDamping:0.84
-          initialSpringVelocity:0.6
-                        options:UIViewAnimationOptionBeginFromCurrentState
+         usingSpringWithDamping:0.76
+          initialSpringVelocity:1.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState |
+                                 UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
         self.frame = target;
         [self layoutIfNeeded];
+    } completion:nil];
+
+    [UIView animateWithDuration:0.20
+                          delay:0.10
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        [self setContentAlpha:1.0];
     } completion:nil];
 }
 
 - (void)collapseAnimated {
     [_collapseTimer invalidate];
     _collapseTimer = nil;
+
+    // 内容先快速淡出，容器稍后回缩，避免内容跟着塌到左上角
+    [UIView animateWithDuration:0.14
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+        [self setContentAlpha:0.0];
+    } completion:nil];
+
     self.state = DI15StateCollapsed;
     CGRect target = [self collapsedFrameForBounds:self.window.bounds];
-    [UIView animateWithDuration:0.34
-                          delay:0.0
-         usingSpringWithDamping:0.9
+
+    [UIView animateWithDuration:0.40
+                          delay:0.06
+         usingSpringWithDamping:0.92
           initialSpringVelocity:0.5
-                        options:UIViewAnimationOptionBeginFromCurrentState
+                        options:(UIViewAnimationOptionBeginFromCurrentState |
+                                 UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
         self.frame = target;
         [self layoutIfNeeded];
-    } completion:^(BOOL finished) {
-        [self setContentAlpha:0.0];
-    }];
+    } completion:nil];
 }
 
 - (void)showExpandedWithAutoCollapse:(NSTimeInterval)delay {
@@ -720,6 +752,7 @@ static void DI15CheckPrefsChanged(void) {
     CGFloat w = DI15PrefFloat(@"islandWidth", gDI15IslandWidth);
     CGFloat h = DI15PrefFloat(@"islandHeight", gDI15IslandHeight);
     CGFloat t = DI15PrefFloat(@"islandTop", gDI15IslandTop);
+    CGFloat et = DI15PrefFloat(@"islandExpandedTop", gDI15ExpandedTop);
     CGFloat d = DI15PrefFloat(@"notificationDuration", gDI15NotificationDuration);
 
     if (w < 120.0) w = 120.0;
@@ -733,18 +766,21 @@ static void DI15CheckPrefsChanged(void) {
 
     if (fabs(w - gDI15LastWidth) < 0.01 &&
         fabs(h - gDI15LastHeight) < 0.01 &&
-        fabs(t - gDI15LastTop) < 0.01) {
+        fabs(t - gDI15LastTop) < 0.01 &&
+        fabs(et - gDI15LastExpandedTop) < 0.01) {
         return;
     }
 
     gDI15IslandWidth = w;
     gDI15IslandHeight = h;
     gDI15IslandTop = t;
+    gDI15ExpandedTop = et;
     gDI15LastWidth = w;
     gDI15LastHeight = h;
     gDI15LastTop = t;
+    gDI15LastExpandedTop = et;
 
-    DI15Log(@"prefs: 宽=%.0f 高=%.0f top=%.0f 停留=%.0f", w, h, t, d);
+    DI15Log(@"prefs: 宽=%.0f 高=%.1f top=%.1f 展开top=%.0f 停留=%.0f", w, h, t, et, d);
     DI15Relayout(YES);
 }
 
@@ -766,7 +802,7 @@ static void DI15SetupUI(void) {
 
     DI15LoadGeometryPrefs();
     CGRect screen = [UIScreen mainScreen].bounds;
-    DI15Log(@"setup screen=%.0fx%.0f 宽=%.0f 高=%.0f top=%.0f",
+    DI15Log(@"setup screen=%.0fx%.0f 宽=%.0f 高=%.1f top=%.1f",
             screen.size.width, screen.size.height,
             gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
 
@@ -834,7 +870,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.3.0 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.4.0 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
