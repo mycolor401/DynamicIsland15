@@ -8,7 +8,6 @@
     <array>
         <dict>
             <key>cell</key><string>PSGroupCell</string>
-            <key>label</key><string>总开关</string>
             <key>footerText</key><string>关掉后岛立即消失，无需重启桌面。</string>
         </dict>
         <dict>
@@ -21,28 +20,35 @@
 
         <dict>
             <key>cell</key><string>PSGroupCell</string>
-            <key>label</key><string>尺寸</string>
-            <key>footerText</key><string>拖动后约 1 秒生效。目标是让胶囊刚好包住 13 Pro Max 的刘海：左右各露 1-3pt，底部露 2-4pt。宽度调到比刘海窄会整条被刘海遮住，这时往上调。</string>
+            <key>label</key><string>宽度（pt）— 刚好包住刘海</string>
         </dict>
         <dict>
             <key>cell</key><string>PSSliderCell</string>
             <key>key</key><string>islandWidth</string>
-            <key>default</key><real>195</real>
+            <key>default</key><real>160</real>
             <key>min</key><real>140</real>
             <key>max</key><real>320</real>
             <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
-            <key>label</key><string>宽度（pt）</string>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>高度（pt）— 底部露出量</string>
         </dict>
         <dict>
             <key>cell</key><string>PSSliderCell</string>
             <key>key</key><string>islandHeight</string>
-            <key>default</key><real>38</real>
+            <key>default</key><real>36.5</real>
             <key>min</key><real>28</real>
             <key>max</key><real>72</real>
             <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
-            <key>label</key><string>高度（pt）</string>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>顶部偏移（pt）— 负值往上出屏</string>
         </dict>
         <dict>
             <key>cell</key><string>PSSliderCell</string>
@@ -52,7 +58,21 @@
             <key>max</key><real>12</real>
             <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
-            <key>label</key><string>顶部偏移（负值向上出屏）</string>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>展开卡片顶部位置（pt）</string>
+            <key>footerText</key><string>点一下胶囊后，展开的卡片从哪里开始往下铺。数值越大越靠下；想让卡片贴着刘海就调到 8-16，想更居中就往上加。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSliderCell</string>
+            <key>key</key><string>islandExpandedTop</string>
+            <key>default</key><real>20</real>
+            <key>min</key><real>-20</real>
+            <key>max</key><real>160</real>
+            <key>showValue</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
         </dict>
 
         <dict>
@@ -67,6 +87,11 @@
             <key>key</key><string>notifyEnabled</string>
             <key>label</key><string>通知走灵动岛</string>
         </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>通知停留时长（秒）</string>
+        </dict>
         <dict>
             <key>cell</key><string>PSSliderCell</string>
             <key>key</key><string>notificationDuration</string>
@@ -75,7 +100,16 @@
             <key>max</key><real>15</real>
             <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
-            <key>label</key><string>通知停留（秒）</string>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>工具</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSButtonCell</string>
+            <key>label</key><string>恢复默认尺寸</string>
+            <key>action</key><string>resetDefaults</string>
         </dict>
 
         <dict>
@@ -84,7 +118,7 @@
             <key>footerText</key><string>诊断日志：/var/mobile/Library/Preferences/com.jdev.dynamicisland15.diag.plist
 命令：defaults read com.jdev.dynamicisland15.diag log | tail -40
 
-长按屏幵顶部的胶囊仍可进入校准模式（点 +3 宽、双击 +2 高、长按保存），和这里的滑块是同一组数值。</string>
+长按屏幕顶部的胶囊可进入校准模式（点 +3 宽、双击 +2 高、长按保存），与这里的滑块是同一组数值。</string>
         </dict>
     </array>
 </dict>

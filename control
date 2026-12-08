@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.4.0
+Version: 0.4.1
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。宽高/顶部偏移/展开卡片位置/通知时长均可在设置里调；通知带 App 图标；横竖屏自适应。
+Description: iOS 15 灵动岛。设置面板：宽/高/顶部偏移/展开卡片位置/通知开关与停留时长；通知带 App 图标；横竖屏自适应。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
