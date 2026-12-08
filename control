@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.5.10
+Version: 0.5.11
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。点击不再等双击超时；设置轮询移到后台队列；展开动画收紧。
+Description: iOS 15 灵动岛。修复通知展开期间被媒体刷新顶掉内容、变成居中时间的问题。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks

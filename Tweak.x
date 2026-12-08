@@ -1,10 +1,4 @@
-// ============================================================
-// DynamicIsland15 0.5.10
-// 目标进程 : SpringBoard (com.apple.springboard)
-// hook     : NCNotificationShortLookViewController.viewWillAppear:
-//            所有含 screenshot 的方法（无参 void / 单 block，全局扫描）
-// 日志     : defaults read com.jdev.dynamicisland15.diag log
-// ============================================================
+// DynamicIsland15 0.5.11 — 通知展示期间冻结媒体刷新
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -19,8 +13,6 @@
 static NSString *const kDI15PrefsDomain = @"com.jdev.dynamicisland15";
 static NSString *const kDI15DiagDomain  = @"com.jdev.dynamicisland15.diag";
 static const NSInteger kDI15MaxLogLines = 200;
-
-#pragma mark - 日志
 
 static NSMutableArray<NSString *> *gDI15LogLines = nil;
 
@@ -53,8 +45,6 @@ static void DI15Log(NSString *fmt, ...) {
         CFPreferencesAppSynchronize(domain);
     }
 }
-
-#pragma mark - 偏好
 
 static CGFloat DI15PrefFloat(NSString *key, CGFloat fallback) {
     CFStringRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
@@ -94,8 +84,6 @@ static void DI15PrefSetFloat(NSString *key, CGFloat value) {
     CFPreferencesAppSynchronize(domain);
 }
 
-#pragma mark - 尺寸配置
-
 static CGFloat gDI15IslandWidth  = 160.0;
 static CGFloat gDI15IslandHeight = 36.5;
 static CGFloat gDI15IslandTop    = -3.0;
@@ -125,8 +113,6 @@ static void DI15LoadGeometryPrefs(void) {
     gDI15LastTop = gDI15IslandTop;
     gDI15LastExpandedTop = gDI15ExpandedTop;
 }
-
-#pragma mark - MediaRemote
 
 typedef void (^DI15NowPlayingHandler)(CFDictionaryRef information);
 typedef void (*DI15GetNowPlayingInfoFn)(dispatch_queue_t queue, DI15NowPlayingHandler handler);
@@ -172,8 +158,6 @@ static void DI15SendMediaCommand(int command) {
         DI15Log(@"媒体命令 %d 异常", command);
     }
 }
-
-#pragma mark - 胶囊视图
 
 typedef NS_ENUM(NSInteger, DI15State) {
     DI15StateCollapsed = 0,
@@ -235,8 +219,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
         self.layer.masksToBounds = YES;
         self.userInteractionEnabled = YES;
 
-        // 单击常驻；双击只在校准模式临时挂上
-        // 常驻双击会让每次单击都等 0.35s（等双击失败），手感明显发滞
         _singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                              action:@selector(handleTapGesture:)];
         [self addGestureRecognizer:_singleTap];
@@ -261,7 +243,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
         _artworkView.userInteractionEnabled = NO;
         [_artworkWrap addSubview:_artworkView];
 
-        // 拿不到封面时的占位音符
         _placeholderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _placeholderLabel.text = @"\u266a";
         _placeholderLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
@@ -571,8 +552,6 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 @end
 
-#pragma mark - 窗口
-
 @interface DI15Window : UIWindow
 @property (nonatomic, strong) DI15CapsuleView *capsule;
 @end
@@ -592,14 +571,20 @@ typedef NS_ENUM(NSInteger, DI15State) {
 
 static DI15Window *gDI15Window = nil;
 static DI15CapsuleView *gDI15Capsule = nil;
+// 通知展示截止时间，用来挡住媒体刷新把通知内容顶掉
+static NSTimeInterval gDI15NotificationUntil = 0;
 static NSTimer *gDI15Ticker = nil;
 static BOOL gDI15DidSetup = NO;
 static BOOL gDI15HookedNotifications = NO;
 
-#pragma mark - 媒体
-
 static void DI15ApplyMedia(NSString *title, NSString *artist, UIImage *artwork, BOOL playing) {
     if (!gDI15Capsule) return;
+
+    // 通知正在岛上展示时，媒体刷新不能覆盖它
+    if (CFAbsoluteTimeGetCurrent() < gDI15NotificationUntil) {
+        return;
+    }
+
     [gDI15Capsule setTitle:title subtitle:artist image:artwork];
     gDI15Capsule.isPlaying = playing;
     gDI15Capsule.showsMediaControls = (title.length > 0);
@@ -660,8 +645,6 @@ static void DI15MediaChangedCallback(CFNotificationCenterRef center,
         DI15RequestNowPlaying();
     });
 }
-
-#pragma mark - 通知内容
 
 static NSString *DI15SafeString(id value) {
     if ([value isKindOfClass:[NSString class]] && [(NSString *)value length] > 0) return value;
@@ -741,6 +724,7 @@ static void DI15ExtractNotification(id request, NSString **titleOut, NSString **
 
 static void DI15ShowNotification(id request) {
     if (!gDI15Capsule) return;
+
     NSString *title = nil;
     NSString *message = nil;
     UIImage *icon = nil;
@@ -752,12 +736,17 @@ static void DI15ShowNotification(id request) {
 
     DI15Log(@"通知接管 title=%@ msg=%@ icon=%@ bundle=%@",
             title ?: @"(空)", message ?: @"(空)", icon ? @"有" : @"无", bundleID ?: @"?");
+
     gDI15Capsule.showsMediaControls = NO;
     [gDI15Capsule setTitle:title ?: @"通知" subtitle:message image:icon];
+
+    // 通知展示期间冻结媒体刷新，否则每 5 秒一次的 nowPlaying 查询
+    // 会把通知内容顶掉、变成居中的时间
+    gDI15NotificationUntil = CFAbsoluteTimeGetCurrent() + gDI15NotificationDuration + 1.0;
+    DI15Log(@"通知锁定媒体刷新 %.0f 秒", gDI15NotificationDuration + 1.0);
+
     [gDI15Capsule showExpandedWithAutoCollapse:gDI15NotificationDuration];
 }
-
-#pragma mark - 通知 hook
 
 @interface NCNotificationRequest : NSObject
 @property (nonatomic, readonly) id content;
@@ -828,8 +817,6 @@ static void DI15InstallNotificationHooks(void) {
     %init(DI15NotificationHooks);
     DI15Log(@"通知 hook 已挂载");
 }
-
-#pragma mark - 布局与可见性
 
 static void DI15Relayout(BOOL animated) {
     if (!gDI15Capsule || !gDI15Window) return;
@@ -923,8 +910,6 @@ static void DI15ApplyVisibility(void) {
         DI15Log(@"可见性 hidden=%d enabled=%d captured=%d", (int)shouldHide, (int)enabled, (int)captured);
     }
 }
-
-#pragma mark - 截图时隐藏（全局扫描截图入口）
 
 static NSMutableDictionary<NSString *, NSValue *> *gDI15ShotOrigIMPs = nil;
 
@@ -1037,8 +1022,6 @@ static void DI15InstallScreenshotHooks(void) {
     DI15Log(@"截图 hook 完成，共 %ld 个", (long)hooked);
 }
 
-#pragma mark - 初始化
-
 static void DI15SetupUI(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1124,7 +1107,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.10 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.11 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
