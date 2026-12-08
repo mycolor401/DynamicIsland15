@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>title</key>
+    <string>灵动岛 DynamicIsland15</string>
+    <key>items</key>
+    <array>
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>总开关</string>
+            <key>footerText</key><string>关掉后岛立即消失，无需重启桌面。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>default</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>key</key><string>enabled</string>
+            <key>label</key><string>启用灵动岛</string>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>尺寸</string>
+            <key>footerText</key><string>拖动后约 1 秒生效。目标是让胶囊刚好包住 13 Pro Max 的刘海：左右各露 1-3pt，底部露 2-4pt。宽度调到比刘海窄会整条被刘海遮住，这时往上调。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSliderCell</string>
+            <key>key</key><string>islandWidth</string>
+            <key>default</key><real>195</real>
+            <key>min</key><real>140</real>
+            <key>max</key><real>320</real>
+            <key>showValue</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>label</key><string>宽度（pt）</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSliderCell</string>
+            <key>key</key><string>islandHeight</string>
+            <key>default</key><real>38</real>
+            <key>min</key><real>28</real>
+            <key>max</key><real>72</real>
+            <key>showValue</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>label</key><string>高度（pt）</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSliderCell</string>
+            <key>key</key><string>islandTop</string>
+            <key>default</key><real>-3</real>
+            <key>min</key><real>-20</real>
+            <key>max</key><real>12</real>
+            <key>showValue</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>label</key><string>顶部偏移（负值向上出屏）</string>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>通知</string>
+            <key>footerText</key><string>开启后横幅通知不再从顶部弹出，改为在岛上显示标题和内容，并带上发送通知的 App 图标。关闭则恢复系统原生横幅。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>default</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>key</key><string>notifyEnabled</string>
+            <key>label</key><string>通知走灵动岛</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSliderCell</string>
+            <key>key</key><string>notificationDuration</string>
+            <key>default</key><real>5</real>
+            <key>min</key><real>2</real>
+            <key>max</key><real>15</real>
+            <key>showValue</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>label</key><string>通知停留（秒）</string>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>调试</string>
+            <key>footerText</key><string>诊断日志：/var/mobile/Library/Preferences/com.jdev.dynamicisland15.diag.plist
+命令：defaults read com.jdev.dynamicisland15.diag log | tail -40
+
+长按屏幵顶部的胶囊仍可进入校准模式（点 +3 宽、双击 +2 高、长按保存），和这里的滑块是同一组数值。</string>
+        </dict>
+    </array>
+</dict>
+</plist>

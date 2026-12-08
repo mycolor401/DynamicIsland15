@@ -13,4 +13,7 @@ DynamicIsland15_FILES = Tweak.x
 DynamicIsland15_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function
 DynamicIsland15_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 
+SUBPROJECTS = prefs
+
 include $(THEOS_MAKE_PATH)/tweak.mk
+include $(THEOS_MAKE_PATH)/aggregate.mk
