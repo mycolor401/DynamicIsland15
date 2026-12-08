@@ -133,21 +133,21 @@ jobs:
             TARGET="iphone:clang:${SDKVER}:15.0" 2>&1 | tee /tmp/build.log
           echo "make exit code: ${PIPESTATUS[0]}"
 
-      - name: Publish build log (only on failure)
-        if: failure()
+      - name: Publish build log
+        if: always()
         continue-on-error: true
         run: |
           mkdir -p out
           if [ -f /tmp/build.log ]; then
-            head -120 /tmp/build.log > out/build_head.txt
-            tail -160 /tmp/build.log > out/build_tail.txt
+            head -150 /tmp/build.log > out/build_head.txt
+            tail -250 /tmp/build.log > out/build_tail.txt
           else
             echo "no build log" > out/build_head.txt
             echo "no build log" > out/build_tail.txt
           fi
 
-      - name: Upload log to release (only on failure)
-        if: failure()
+      - name: Upload log to release
+        if: always()
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
