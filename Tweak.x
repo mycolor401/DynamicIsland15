@@ -1,8 +1,8 @@
 // ============================================================
-// DynamicIsland15 0.5.5
+// DynamicIsland15 0.5.6
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : NCNotificationShortLookViewController.viewWillAppear:
-//            所有含 Screenshot 的方法（无参 void / 单 block，全局扫描）
+//            所有含 screenshot 的方法（无参 void / 单 block，全局扫描）
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -896,15 +896,20 @@ static NSMutableDictionary<NSString *, NSValue *> *gDI15ShotOrigIMPs = nil;
 
 static void DI15ScreenshotHookIMP(id self, SEL _cmd) {
     NSString *name = NSStringFromSelector(_cmd);
+    NSValue *value = gDI15ShotOrigIMPs[name];
+    void (*orig)(id, SEL) = value ? (void (*)(id, SEL))[value pointerValue] : NULL;
+
+    if (!DI15PrefBool(@"hideWhenScreenshot", YES)) {
+        if (orig) orig(self, _cmd);
+        return;
+    }
+
     DI15Log(@"截图入口触发(无参) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
         gDI15Window.hidden = YES;
         [CATransaction flush];
         DI15Log(@"截图：隐藏岛");
     }
-
-    NSValue *value = gDI15ShotOrigIMPs[name];
-    void (*orig)(id, SEL) = value ? (void (*)(id, SEL))[value pointerValue] : NULL;
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -918,15 +923,20 @@ static void DI15ScreenshotHookIMP(id self, SEL _cmd) {
 
 static void DI15ShotWithCompletionHook(id self, SEL _cmd, id completion) {
     NSString *name = NSStringFromSelector(_cmd);
+    NSValue *value = gDI15ShotOrigIMPs[name];
+    void (*orig)(id, SEL, id) = value ? (void (*)(id, SEL, id))[value pointerValue] : NULL;
+
+    if (!DI15PrefBool(@"hideWhenScreenshot", YES)) {
+        if (orig) orig(self, _cmd, completion);
+        return;
+    }
+
     DI15Log(@"截图入口触发(block) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
         gDI15Window.hidden = YES;
         [CATransaction flush];
         DI15Log(@"截图：隐藏岛");
     }
-
-    NSValue *value = gDI15ShotOrigIMPs[name];
-    void (*orig)(id, SEL, id) = value ? (void (*)(id, SEL, id))[value pointerValue] : NULL;
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -1080,7 +1090,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.5 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.6 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
