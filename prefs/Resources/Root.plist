@@ -17,68 +17,49 @@
             <key>key</key><string>enabled</string>
             <key>label</key><string>启用灵动岛</string>
         </dict>
-
         <dict>
             <key>cell</key><string>PSGroupCell</string>
-            <key>label</key><string>宽度（pt）— 刚好包住刘海</string>
+            <key>label</key><string>尺寸</string>
+            <key>footerText</key><string>点右侧数值直接输入，改完按键盘完成即可生效（约 1 秒）。
+宽度：刚好包住刘海，比刘海窄会整条被遮住。
+高度：底部露出量，36.5 时约露出 3pt。</string>
         </dict>
         <dict>
-            <key>cell</key><string>PSSliderCell</string>
+            <key>cell</key><string>PSTextFieldCell</string>
             <key>key</key><string>islandWidth</string>
             <key>default</key><real>160</real>
-            <key>min</key><real>140</real>
-            <key>max</key><real>320</real>
-            <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
-        </dict>
-
-        <dict>
-            <key>cell</key><string>PSGroupCell</string>
-            <key>label</key><string>高度（pt）— 底部露出量</string>
+            <key>label</key><string>宽度（pt）</string>
+            <key>keyboardType</key><integer>2</integer>
         </dict>
         <dict>
-            <key>cell</key><string>PSSliderCell</string>
+            <key>cell</key><string>PSTextFieldCell</string>
             <key>key</key><string>islandHeight</string>
             <key>default</key><real>36.5</real>
-            <key>min</key><real>28</real>
-            <key>max</key><real>72</real>
-            <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
-        </dict>
-
-        <dict>
-            <key>cell</key><string>PSGroupCell</string>
-            <key>label</key><string>顶部偏移（pt）— 负值往上出屏</string>
+            <key>label</key><string>高度（pt）</string>
+            <key>keyboardType</key><integer>2</integer>
         </dict>
         <dict>
-            <key>cell</key><string>PSSliderCell</string>
+            <key>cell</key><string>PSTextFieldCell</string>
             <key>key</key><string>islandTop</string>
             <key>default</key><real>-3</real>
-            <key>min</key><real>-20</real>
-            <key>max</key><real>12</real>
-            <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
-        </dict>
-
-        <dict>
-            <key>cell</key><string>PSGroupCell</string>
-            <key>label</key><string>展开卡片顶部位置（pt）</string>
-            <key>footerText</key><string>点一下胶囊后，展开的卡片从哪里开始往下铺。数值越大越靠下；想让卡片贴着刘海就调到 8-16，想更居中就往上加。</string>
+            <key>label</key><string>顶部偏移（pt）</string>
+            <key>keyboardType</key><integer>2</integer>
         </dict>
         <dict>
-            <key>cell</key><string>PSSliderCell</string>
+            <key>cell</key><string>PSTextFieldCell</string>
             <key>key</key><string>islandExpandedTop</string>
             <key>default</key><real>20</real>
-            <key>min</key><real>-20</real>
-            <key>max</key><real>160</real>
-            <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>label</key><string>展开卡片位置</string>
+            <key>keyboardType</key><integer>2</integer>
         </dict>
-
         <dict>
             <key>cell</key><string>PSGroupCell</string>
             <key>label</key><string>通知</string>
-            <key>footerText</key><string>开启后横幅通知不再从顶部弹出，改为在岛上显示标题和内容，并带上发送通知的 App 图标。关闭则恢复系统原生横幅。</string>
+            <key>footerText</key><string>开启后横幅通知不再从顶部弹出，改为在岛上显示标题、内容和 App 图标；关闭则恢复系统原生横幅。</string>
         </dict>
         <dict>
             <key>cell</key><string>PSSwitchCell</string>
@@ -87,21 +68,26 @@
             <key>key</key><string>notifyEnabled</string>
             <key>label</key><string>通知走灵动岛</string>
         </dict>
-
         <dict>
-            <key>cell</key><string>PSGroupCell</string>
-            <key>label</key><string>通知停留时长（秒）</string>
-        </dict>
-        <dict>
-            <key>cell</key><string>PSSliderCell</string>
+            <key>cell</key><string>PSTextFieldCell</string>
             <key>key</key><string>notificationDuration</string>
             <key>default</key><real>5</real>
-            <key>min</key><real>2</real>
-            <key>max</key><real>15</real>
-            <key>showValue</key><true/>
             <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>label</key><string>停留时长（秒）</string>
+            <key>keyboardType</key><integer>2</integer>
         </dict>
-
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>录屏 / 截图</string>
+            <key>footerText</key><string>开启后，系统录屏时自动隐藏岛，停止录屏自动恢复。普通截图系统不给任何信号，岛仍会出现在截图里。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>default</key><true/>
+            <key>defaults</key><string>com.jdev.dynamicisland15</string>
+            <key>key</key><string>hideWhenCaptured</string>
+            <key>label</key><string>录屏时隐藏岛</string>
+        </dict>
         <dict>
             <key>cell</key><string>PSGroupCell</string>
             <key>label</key><string>工具</string>
@@ -111,14 +97,13 @@
             <key>label</key><string>恢复默认尺寸</string>
             <key>action</key><string>resetDefaults</string>
         </dict>
-
         <dict>
             <key>cell</key><string>PSGroupCell</string>
             <key>label</key><string>调试</string>
             <key>footerText</key><string>诊断日志：/var/mobile/Library/Preferences/com.jdev.dynamicisland15.diag.plist
 命令：defaults read com.jdev.dynamicisland15.diag log | tail -40
 
-长按屏幕顶部的胶囊可进入校准模式（点 +3 宽、双击 +2 高、长按保存），与这里的滑块是同一组数值。</string>
+长按屏幕顶部的胶囊可进入校准模式（点 +3 宽、双击 +2 高、长按保存）。</string>
         </dict>
     </array>
 </dict>
