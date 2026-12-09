@@ -1,4 +1,4 @@
-// DynamicIsland15 0.5.12 — 只在横幅场景接管通知；VC 消失时恢复可见
+// DynamicIsland15 0.5.13 — 展开毛玻璃，收起纯黑
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -201,6 +201,8 @@ typedef NS_ENUM(NSInteger, DI15State) {
     UILabel *_subtitleLabel;
     UILabel *_idleLabel;
     UIView *_controlsWrap;
+    UIVisualEffectView *_blurView;
+    UIView *_backgroundView;
     UIButton *_prevButton;
     UIButton *_playButton;
     UIButton *_nextButton;
@@ -214,10 +216,22 @@ typedef NS_ENUM(NSInteger, DI15State) {
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor blackColor];
+        // 收起时纯黑（跟刘海连成一体），展开时换成毛玻璃
+        self.backgroundColor = [UIColor clearColor];
         self.layer.cornerRadius = 18.0;
         self.layer.masksToBounds = YES;
         self.userInteractionEnabled = YES;
+
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:
+                     [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+        _blurView.userInteractionEnabled = NO;
+        _blurView.alpha = 0.0;
+        [self addSubview:_blurView];
+
+        _backgroundView = [[UIView alloc] initWithFrame:CGRectZero];
+        _backgroundView.backgroundColor = [UIColor blackColor];
+        _backgroundView.userInteractionEnabled = NO;
+        [self addSubview:_backgroundView];
 
         _singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                              action:@selector(handleTapGesture:)];
@@ -352,6 +366,9 @@ typedef NS_ENUM(NSInteger, DI15State) {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
+
+    _blurView.frame = self.bounds;
+    _backgroundView.frame = self.bounds;
 
     if (self.state == DI15StateExpanded) {
         self.layer.cornerRadius = MIN(28.0, h / 2.0);
@@ -495,6 +512,9 @@ typedef NS_ENUM(NSInteger, DI15State) {
                                  UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
         self.frame = target;
+        // 展开：毛玻璃浮出来，黑底降到 35% 压暗
+        _blurView.alpha = 1.0;
+        _backgroundView.alpha = 0.35;
         [self layoutIfNeeded];
     } completion:nil];
 
@@ -528,6 +548,9 @@ typedef NS_ENUM(NSInteger, DI15State) {
                                  UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
         self.frame = target;
+        // 收起：回到不透明纯黑，和刘海连成一体
+        _blurView.alpha = 0.0;
+        _backgroundView.alpha = 1.0;
         [self layoutIfNeeded];
     } completion:nil];
 }
@@ -858,9 +881,6 @@ static void DI15InstallNotificationHooks(void) {
         DI15Log(@"通知 hook 跳过：viewWillAppear: 签名不匹配");
         return;
     }
-    if (!DI15ClassResponds(cls, @selector(viewWillDisappear:))) {
-        DI15Log(@"通知 hook 提示：viewWillDisappear: 签名不符，跳过恢复逻辑");
-    }
 
     gDI15HookedNotifications = YES;
     %init(DI15NotificationHooks);
@@ -1156,7 +1176,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.5.12 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.5.13 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {

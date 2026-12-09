@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.5.12
+Version: 0.5.13
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。修复通知中心列表里通知变透明（只在横幅场景接管，视图消失时恢复可见性）。
+Description: iOS 15 灵动岛。展开卡片换成毛玻璃背景（收起仍是纯黑，和刘海连成一体）。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
