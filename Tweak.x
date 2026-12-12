@@ -1,4 +1,4 @@
-// DynamicIsland15 0.6.0 — 横屏不生效开关 + 点击通知跳转 App
+// DynamicIsland15 0.6.1 — 横屏不生效开关 + 点击通知跳转 App
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -789,34 +789,25 @@ static void DI15ExtractNotification(id request, NSString **titleOut, NSString **
     if (bundleIDOut) *bundleIDOut = bundleID;
 }
 
-// 跳转到对应 App：优先 FBSSystemService，退化到私有 LSApplicationWorkspace
-@interface DI15FBSSystemService : NSObject
-+ (instancetype)sharedService;
-- (void)openApplication:(NSString *)bundleID
-                options:(NSDictionary *)options
-             withResult:(void (^)(NSError *error))handler;
-@end
-
-@interface DI15LSApplicationWorkspace : NSObject
-+ (instancetype)defaultWorkspace;
-- (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
-@end
-
+// 跳转到对应 App。
+// 全程用 runtime 调用，不声明 @interface —— 只声明不实现的话
+// [Cls method] 会生成 _OBJC_CLASS_$_Cls 引用，链接时找不到符号。
 static void DI15OpenBundleID(NSString *bundleID) {
     if (bundleID.length == 0) return;
     DI15Log(@"跳转 App %@", bundleID);
 
-    // 先试 FBSSystemService
-    Class fbsClass = objc_getClass("FBSSystemService");
-    if (fbsClass) {
+    // 首选 FBSSystemService -openApplication:options:withResult:
+    Class fbs = objc_getClass("FBSSystemService");
+    SEL sharedSel = NSSelectorFromString(@"sharedService");
+    SEL openSel = NSSelectorFromString(@"openApplication:options:withResult:");
+    if (fbs && [fbs respondsToSelector:sharedSel] && [fbs instancesRespondToSelector:openSel]) {
         @try {
-            DI15FBSSystemService *svc = [DI15FBSSystemService sharedService];
+            id svc = ((id (*)(id, SEL))objc_msgSend)(fbs, sharedSel);
             if (svc) {
-                [svc openApplication:bundleID
-                              options:@{}
-                           withResult:^(NSError *error) {
-                    if (error) DI15Log(@"跳转失败 %@", error);
-                }];
+                ((void (*)(id, SEL, NSString *, NSDictionary *, id))objc_msgSend)(
+                    svc, openSel, bundleID, @{}, ^(NSError *error) {
+                        if (error) DI15Log(@"跳转失败 %@", error);
+                    });
                 return;
             }
         } @catch (NSException *exception) {
@@ -824,13 +815,15 @@ static void DI15OpenBundleID(NSString *bundleID) {
         }
     }
 
-    // 退化方案：LSApplicationWorkspace
-    Class lsClass = objc_getClass("LSApplicationWorkspace");
-    if (lsClass) {
+    // 退化：LSApplicationWorkspace -openApplicationWithBundleID:
+    Class ls = objc_getClass("LSApplicationWorkspace");
+    SEL wsSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL lsOpenSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+    if (ls && [ls respondsToSelector:wsSel] && [ls instancesRespondToSelector:lsOpenSel]) {
         @try {
-            DI15LSApplicationWorkspace *ws = [DI15LSApplicationWorkspace defaultWorkspace];
+            id ws = ((id (*)(id, SEL))objc_msgSend)(ls, wsSel);
             if (ws) {
-                BOOL ok = [ws openApplicationWithBundleID:bundleID];
+                BOOL ok = ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(ws, lsOpenSel, bundleID);
                 DI15Log(@"LSApplicationWorkspace 跳转 %@ 结果=%d", bundleID, (int)ok);
                 return;
             }
@@ -1337,7 +1330,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.0 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.6.1 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
