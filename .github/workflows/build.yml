@@ -175,18 +175,20 @@ jobs:
           dpkg-deb -c "com.jdev.dynamicisland15_${VER}-roothide_iphoneos-arm64e.deb"
           ls -la
 
-      - name: Remove old release assets
+      - name: Publish release
         if: steps.build.outcome == 'success'
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -e
+          # 先删掉同版本号的旧资产，避免同名文件上传被 GitHub 拒绝（already_exists）
           VER=$(grep '^Version:' control | awk '{print $2}')
           echo "current version: $VER"
           gh release view latest --json assets -q '.assets[].name' 2>/dev/null | while read -r name; do
             case "$name" in
               "com.jdev.dynamicisland15_${VER}"*)
-                echo "keep: $name"
+                echo "delete old: $name"
+                gh release delete-asset latest "$name" -y >/dev/null 2>&1 || true
                 ;;
               *)
                 echo "delete: $name"
@@ -194,7 +196,9 @@ jobs:
                 ;;
             esac
           done
-          gh release view latest --json assets -q '.assets[].name' 2>/dev/null || true
+          gh release upload latest packages/*.deb --clobber
+          echo "=== uploaded ==="
+          gh release view latest --json assets -q '.assets[] | "\(.name) \(.size)"' 2>/dev/null || true
 
       - name: Upload artifact
         if: steps.build.outcome == 'success'
@@ -202,13 +206,3 @@ jobs:
         with:
           name: debs
           path: packages/*.deb
-
-      - name: Publish release
-        if: steps.build.outcome == 'success'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Latest build
-          files: |
-            packages/*.deb
-          fail_on_unmatched_files: false
