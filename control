@@ -1,6 +1,6 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.6.0
+Version: 0.6.1
 Architecture: iphoneos-arm64
 Description: iOS 15 灵动岛。新增横屏不生效开关（横屏时岛自动贴刘海侧）；点击通知卡片可跳转到对应 App；展开卡片毛玻璃。
 Maintainer: iOS Developer <dev@example.com>
