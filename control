@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.6.9
+Version: 0.7.0
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。横屏检测改用加速度计（UIKit 方向 API 在 SpringBoard 里全部失效），横屏自动隐藏消除黑块。
+Description: iOS 15 灵动岛。横屏检测改用加速度计相对比较（修 SpringBoard 加速度幅值被缩放导致横屏判断失效），横屏自动隐藏消除黑块。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
