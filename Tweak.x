@@ -1,10 +1,8 @@
 // ============================================================
-// DynamicIsland15 0.6.8
+// DynamicIsland15 0.6.9
 // 目标进程 : SpringBoard (com.apple.springboard)
-// hook     : NCNotificationShortLookViewController 的
-//            viewWillAppear: / viewWillDisappear:（通知横幅接管）
-// 日志     : defaults read com.jdev.dynamicisland15.diag log
-//            defaults read com.jdev.dynamicisland15.diag orientationHistory
+// 横屏检测：加速度计（UIKit 方向 API 在 SpringBoard 里全部失效）
+// 日志     : defaults read com.jdev.dynamicisland15.diag orientationHistory
 // ============================================================
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -16,6 +14,7 @@
 #import <substrate.h>
 #import <dlfcn.h>
 #import <stdarg.h>
+#import <CoreMotion/CoreMotion.h>
 
 static NSString *const kDI15PrefsDomain = @"com.jdev.dynamicisland15";
 static NSString *const kDI15DiagDomain  = @"com.jdev.dynamicisland15.diag";
@@ -116,6 +115,13 @@ static BOOL gDI15UseBlur = NO;
 
 static NSTimeInterval gDI15NotificationBundleUntil = 0;
 static UIDeviceOrientation gDI15LastDeviceOrientation = UIDeviceOrientationPortrait;
+
+// 加速度计：这台机器上唯一真正在动的方向信号。
+// UIKit 那套（statusBarOrientation / windowScene.interfaceOrientation /
+// UIDevice.orientation / coordinateSpace）在 SpringBoard 里实测全都不变。
+static CMMotionManager *gDI15Motion = nil;
+static BOOL gDI15MotionReady = NO;
+static BOOL gDI15MotionLandscape = NO;
 
 static void DI15LoadGeometryPrefs(void) {
     gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 160.0);
@@ -922,7 +928,7 @@ static void DI15ShowNotification(id request) {
     if (!icon) icon = DI15AppIconForBundle(bundleID);
 
     DI15Log(@"通知接管 title=%@ msg=%@ icon=%@ bundle=%@",
-            title ?: @"(空)", message ?: @"(空)", icon ? @"有" : @"无", bundleID ?: @"?");
+            title ?: @"(空)", message ?: @"(空)", icon ? @有 : @"无", bundleID ?: @"?");
 
     gDI15Capsule.showsMediaControls = NO;
     [gDI15Capsule setTitle:title ?: @"通知" subtitle:message image:icon];
@@ -1163,25 +1169,60 @@ static BOOL DI15IsScreenCaptured(void) {
     return ((DI15CaptureFn)objc_msgSend)([UIScreen mainScreen], captureSel);
 }
 
-// 是否横屏：多信号投票。
-// SpringBoard 里 UIDevice.orientation 实测经常恒为 Portrait，
-// 所以补上 UIScreen.coordinateSpace（前台 App 横屏时会变成宽>高）。
+static void DI15HandleOrientationChange(void);
+
+// 用加速度计判断横竖屏。重力向量横持时 |x| 占主导、竖持时 |y| 占主导，
+// 完全不依赖 UIKit 的方向状态（那套在 SpringBoard 里实测全是死的）。
+static void DI15StartMotionUpdates(void) {
+    if (gDI15Motion) return;
+    gDI15Motion = [[CMMotionManager alloc] init];
+    if (!gDI15Motion.accelerometerAvailable) {
+        DI15Log(@"加速度计不可用，方向只能退回 UIKit 猜测");
+        return;
+    }
+
+    gDI15Motion.accelerometerUpdateInterval = 0.25;
+    [gDI15Motion startAccelerometerUpdatesToQueue:[NSOperationQueue mainQueue]
+                                     withHandler:^(CMAccelerometerData *data, NSError *error) {
+        if (!data) return;
+        double ax = data.acceleration.x;
+        double ay = data.acceleration.y;
+        double fx = fabs(ax);
+        double fy = fabs(ay);
+
+        BOOL landscape;
+        if (fx > 0.55 && fx > fy) {
+            landscape = YES;
+            // x 为负 = 设备向左转（刘海朝左）
+            gDI15LastDeviceOrientation = (ax < 0)
+                ? UIDeviceOrientationLandscapeLeft
+                : UIDeviceOrientationLandscapeRight;
+        } else if (fy > 0.55 && fy > fx) {
+            landscape = NO;
+            gDI15LastDeviceOrientation = (ay < 0)
+                ? UIDeviceOrientationPortrait
+                : UIDeviceOrientationPortraitUpsideDown;
+        } else {
+            return;   // 平放 / 斜拿，忽略
+        }
+
+        gDI15MotionReady = YES;
+        if (landscape == gDI15MotionLandscape) return;
+        gDI15MotionLandscape = landscape;
+        DI15HandleOrientationChange();
+    }];
+}
+
+// 是否横屏。加速度计一旦有值就只信它。
 static BOOL DI15IsLandscapeNow(void) {
+    if (gDI15MotionReady) return gDI15MotionLandscape;
+
     UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
     if (dev == UIDeviceOrientationLandscapeLeft ||
         dev == UIDeviceOrientationLandscapeRight) {
         gDI15LastDeviceOrientation = dev;
         return YES;
     }
-
-    CGRect cs = [UIScreen mainScreen].coordinateSpace.bounds;
-    if (cs.size.width > cs.size.height + 1.0) {
-        return YES;
-    }
-    if (cs.size.height > cs.size.width + 1.0) {
-        return NO;
-    }
-
     if (dev == UIDeviceOrientationPortrait ||
         dev == UIDeviceOrientationPortraitUpsideDown) {
         gDI15LastDeviceOrientation = dev;
@@ -1198,8 +1239,6 @@ static CGRect DI15ActiveBounds(void) {
     CGFloat h = MAX(base.size.width, base.size.height);
     return CGRectMake(0, 0, w, h);
 }
-
-static void DI15HandleOrientationChange(void);
 
 static void DI15SyncOrientationIfNeeded(void) {
     if (!gDI15Window) return;
@@ -1356,18 +1395,18 @@ static void DI15HandleOrientationChange(void) {
         DI15Log(@"窗口尺寸校正 -> %.0fx%.0f", active.size.width, active.size.height);
     }
 
-    CGRect cs = [UIScreen mainScreen].coordinateSpace.bounds;
-    UIInterfaceOrientation sceneOri = UIInterfaceOrientationUnknown;
-    if (gDI15Window.windowScene) sceneOri = gDI15Window.windowScene.interfaceOrientation;
-
+    double gx = 0.0, gy = 0.0;
+    if (gDI15Motion && gDI15Motion.accelerometerData) {
+        gx = gDI15Motion.accelerometerData.acceleration.x;
+        gy = gDI15Motion.accelerometerData.acceleration.y;
+    }
     NSString *summary = [NSString stringWithFormat:
-        @"dev=%ld cs=%.0fx%.0f scene=%ld 横屏=%d win=%.0fx%.0f",
-        (long)dev, cs.size.width, cs.size.height, (long)sceneOri,
-        (int)landscape,
+        @"dev=%ld 横屏=%d 加速度=(%.2f,%.2f) 就绪=%d win=%.0fx%.0f",
+        (long)dev, (int)landscape, gx, gy, (int)gDI15MotionReady,
         gDI15Window.bounds.size.width, gDI15Window.bounds.size.height];
     DI15Log(@"方向 %@", summary);
 
-    // 累积历史（去重 + 最多 14 条），横屏那几次的记录不会被通知日志冲掉
+    // 累积历史（去重 + 最多 14 条），横屏那几次不会被通知日志冲掉
     static NSMutableArray<NSString *> *history = nil;
     if (!history) history = [NSMutableArray array];
     @synchronized (history) {
@@ -1515,14 +1554,15 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.8 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.6.9 载入 ==========");
 
-        // 关键：不调这个，[UIDevice currentDevice].orientation 永远返回
-        // 初始值（Portrait），横屏判断恒为 false，开关自然不生效。
         @try {
             [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
         } @catch (__unused NSException *exception) {
         }
+
+        // UIKit 的方向信号在这台机器上全是死的，用加速度计兜底
+        DI15StartMotionUpdates();
 
         DI15LoadMediaRemote();
 
