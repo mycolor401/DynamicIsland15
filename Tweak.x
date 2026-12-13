@@ -1,5 +1,5 @@
 // ============================================================
-// DynamicIsland15 0.6.9
+// DynamicIsland15 0.7.0
 // 目标进程 : SpringBoard (com.apple.springboard)
 // 横屏检测：加速度计（UIKit 方向 API 在 SpringBoard 里全部失效）
 // 日志     : defaults read com.jdev.dynamicisland15.diag orientationHistory
@@ -699,7 +699,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     CGPoint local = [self.capsule convertPoint:point fromView:self];
     if (!CGRectContainsPoint(self.capsule.bounds, local)) return nil;
 
-    // 只有展开且显示播放按钮时，才让按钮自己吃点击。
     if (self.capsule.showsMediaControls && self.capsule.state == DI15StateExpanded) {
         return [self.capsule hitTest:local withEvent:event];
     }
@@ -1000,7 +999,6 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
         self.view.hidden = YES;
         self.view.alpha = 0.0;
 
-        // 系统横幅的父容器同样会抢触摸，一并关掉交互
         UIView *container = self.view.superview;
         if (container) {
             container.userInteractionEnabled = NO;
@@ -1163,8 +1161,7 @@ static BOOL DI15IsScreenCaptured(void) {
 
 static void DI15HandleOrientationChange(void);
 
-// 用加速度计判断横竖屏。重力向量横持时 |x| 占主导、竖持时 |y| 占主导，
-// 完全不依赖 UIKit 的方向状态（那套在 SpringBoard 里实测全是死的）。
+// 用加速度计判断横竖屏。重力向量横持时 |x| 占主导、竖持时 |y| 占主导。
 static void DI15StartMotionUpdates(void) {
     if (gDI15Motion) return;
     gDI15Motion = [[CMMotionManager alloc] init];
@@ -1181,20 +1178,25 @@ static void DI15StartMotionUpdates(void) {
         double ay = data.acceleration.y;
         double fx = fabs(ax);
         double fy = fabs(ay);
+        double mag = sqrt(fx * fx + fy * fy);
+
+        // SpringBoard 读到的加速度被系统缩放（实测竖持幅值仅 0.14，正常应为 1.0），
+        // 绝对阈值 0.55 会让就绪永远为 0。改成相对比较：只看 |x| 与 |y| 谁主导。
+        if (mag < 0.05) {
+            return;   // 几乎静止/平放，忽略
+        }
 
         BOOL landscape;
-        if (fx > 0.55 && fx > fy) {
+        if (fx > fy) {
             landscape = YES;
             gDI15LastDeviceOrientation = (ax < 0)
                 ? UIDeviceOrientationLandscapeLeft
                 : UIDeviceOrientationLandscapeRight;
-        } else if (fy > 0.55 && fy > fx) {
+        } else {
             landscape = NO;
             gDI15LastDeviceOrientation = (ay < 0)
                 ? UIDeviceOrientationPortrait
                 : UIDeviceOrientationPortraitUpsideDown;
-        } else {
-            return;   // 平放 / 斜拿，忽略
         }
 
         gDI15MotionReady = YES;
@@ -1301,7 +1303,7 @@ static void DI15ShotWithCompletionHook(id self, SEL _cmd, id completion) {
 
     DI15Log(@"截图入口触发(block) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
-        gDI15Window.hidden = YES;
+        gDI5Window.hidden = YES;
         [CATransaction flush];
         DI15Log(@"截图：隐藏岛");
     }
@@ -1341,7 +1343,8 @@ static void DI15InstallScreenshotHooks(void) {
         for (unsigned int j = 0; j < count; j++) {
             SEL sel = method_getName(methods[j]);
             NSString *selectorName = NSStringFromSelector(sel);
-            if ([selectorName rangeOfString:@"creenshot" options:NSCaseInsensitiveSearch].location == NSNotFound) {
+            if ([selectorName rangeOfString:@"截图" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+                [selectorName rangeOfString:@"screenshot" options:NSCaseInsensitiveSearch].location == NSNotFound) {
                 continue;
             }
 
@@ -1354,7 +1357,6 @@ static void DI15InstallScreenshotHooks(void) {
             } else if (strncmp(enc, "v24@0:8@?16", 11) == 0) {
                 MSHookMessageEx(cls, sel, (IMP)DI15ShotWithCompletionHook, &orig);
             } else {
-                DI15Log(@"跳过 %@ %@ 编码=%s", name, selectorName, enc);
                 continue;
             }
 
@@ -1379,7 +1381,6 @@ static void DI15HandleOrientationChange(void) {
     gDI15NotchOnLeft = (dev == UIDeviceOrientationLandscapeLeft);
     gDI15IsLandscape = landscape;
 
-    // window 固定竖屏全屏，永不改尺寸（改就会被拉变形）
     CGRect active = DI15ActiveBounds();
     if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
         gDI15Window.frame = active;
@@ -1397,7 +1398,6 @@ static void DI15HandleOrientationChange(void) {
         gDI15Window.bounds.size.width, gDI15Window.bounds.size.height];
     DI15Log(@"方向 %@", summary);
 
-    // 累积历史（去重 + 最多 14 条），横屏那几次不会被通知日志冲掉
     static NSMutableArray<NSString *> *history = nil;
     if (!history) history = [NSMutableArray array];
     @synchronized (history) {
@@ -1448,10 +1448,6 @@ static void DI15SetupUI(void) {
             screen.size.width, screen.size.height,
             gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
 
-    // 故意用 initWithFrame: 且固定竖屏全屏，不绑定 windowScene。
-    // 绑 scene 会让 window 跟着 scene 旋转，而 SpringBoard 桌面固定竖屏，
-    // 结果就是「四周残影跟着旋转」。这里让它永远停在竖屏坐标系，
-    // 横屏时把整个 window 隐藏（横屏不生效开关就是干这个的）。
     CGFloat sw = MIN(screen.size.width, screen.size.height);
     CGFloat sh = MAX(screen.size.width, screen.size.height);
     DI15Window *win = [[DI15Window alloc] initWithFrame:CGRectMake(0, 0, sw, sh)];
@@ -1462,7 +1458,6 @@ static void DI15SetupUI(void) {
 
     UIViewController *rootVC = [[UIViewController alloc] init];
     rootVC.view.backgroundColor = [UIColor clearColor];
-    // 必须 YES：祖先 userInteractionEnabled=NO 会让挂在子视图上的手势识别器收不到触摸。
     rootVC.view.userInteractionEnabled = YES;
     win.rootViewController = rootVC;
 
@@ -1541,14 +1536,13 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.9 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.7.0 载入 ==========");
 
         @try {
             [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
         } @catch (__unused NSException *exception) {
         }
 
-        // UIKit 的方向信号在这台机器上全是死的，用加速度计兜底
         DI15StartMotionUpdates();
 
         DI15LoadMediaRemote();
