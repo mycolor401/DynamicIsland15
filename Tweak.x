@@ -1,10 +1,10 @@
 // ============================================================
-// DynamicIsland15 0.6.7
+// DynamicIsland15 0.6.8
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : NCNotificationShortLookViewController 的
 //            viewWillAppear: / viewWillDisappear:（通知横幅接管）
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
-//            defaults read com.jdev.dynamicisland15.diag lastOrientation
+//            defaults read com.jdev.dynamicisland15.diag orientationHistory
 // ============================================================
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -116,10 +116,6 @@ static BOOL gDI15UseBlur = NO;
 
 static NSTimeInterval gDI15NotificationBundleUntil = 0;
 static UIDeviceOrientation gDI15LastDeviceOrientation = UIDeviceOrientationPortrait;
-
-// 是否用 initWithWindowScene: 创建。绑了 scene 的话旋转由系统接管，
-// 我们绝对不能再手动改 frame，否则会和系统打架（横屏残影/变形的根源）。
-static BOOL gDI15SceneBound = NO;
 
 static void DI15LoadGeometryPrefs(void) {
     gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 160.0);
@@ -1167,9 +1163,9 @@ static BOOL DI15IsScreenCaptured(void) {
     return ((DI15CaptureFn)objc_msgSend)([UIScreen mainScreen], captureSel);
 }
 
-// 是否横屏：只看设备物理方向。
-// 前提是 DI15Bootstrap 里调过 beginGeneratingDeviceOrientationNotifications，
-// 否则 orientation 永远返回初始值，横屏判断恒为 false。
+// 是否横屏：多信号投票。
+// SpringBoard 里 UIDevice.orientation 实测经常恒为 Portrait，
+// 所以补上 UIScreen.coordinateSpace（前台 App 横屏时会变成宽>高）。
 static BOOL DI15IsLandscapeNow(void) {
     UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
     if (dev == UIDeviceOrientationLandscapeLeft ||
@@ -1177,6 +1173,15 @@ static BOOL DI15IsLandscapeNow(void) {
         gDI15LastDeviceOrientation = dev;
         return YES;
     }
+
+    CGRect cs = [UIScreen mainScreen].coordinateSpace.bounds;
+    if (cs.size.width > cs.size.height + 1.0) {
+        return YES;
+    }
+    if (cs.size.height > cs.size.width + 1.0) {
+        return NO;
+    }
+
     if (dev == UIDeviceOrientationPortrait ||
         dev == UIDeviceOrientationPortraitUpsideDown) {
         gDI15LastDeviceOrientation = dev;
@@ -1186,15 +1191,12 @@ static BOOL DI15IsLandscapeNow(void) {
             gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeRight);
 }
 
-// UIScreen.bounds 永远返回竖屏 428x926，按物理方向自己换宽高
+// window 永远竖屏全屏；横屏靠隐藏解决，不改尺寸（改尺寸就会被拉变形）
 static CGRect DI15ActiveBounds(void) {
     CGRect base = [UIScreen mainScreen].bounds;
-    CGFloat w = base.size.width;
-    CGFloat h = base.size.height;
-    if (DI15IsLandscapeNow()) {
-        return CGRectMake(0, 0, MAX(w, h), MIN(w, h));
-    }
-    return CGRectMake(0, 0, MIN(w, h), MAX(w, h));
+    CGFloat w = MIN(base.size.width, base.size.height);
+    CGFloat h = MAX(base.size.width, base.size.height);
+    return CGRectMake(0, 0, w, h);
 }
 
 static void DI15HandleOrientationChange(void);
@@ -1203,7 +1205,6 @@ static void DI15SyncOrientationIfNeeded(void) {
     if (!gDI15Window) return;
     BOOL landscape = DI15IsLandscapeNow();
     if (landscape == gDI15IsLandscape) {
-        if (gDI15SceneBound) return;   // 系统管 frame，方向没变就不用动
         CGRect active = DI15ActiveBounds();
         if (CGSizeEqualToSize(gDI15Window.frame.size, active.size)) return;
     }
@@ -1348,28 +1349,36 @@ static void DI15HandleOrientationChange(void) {
     gDI15NotchOnLeft = (dev == UIDeviceOrientationLandscapeLeft);
     gDI15IsLandscape = landscape;
 
+    // window 固定竖屏全屏，永不改尺寸（改就会被拉变形）
     CGRect active = DI15ActiveBounds();
-    if (!gDI15SceneBound) {
-        // 没绑 scene 才需要我们手动校正；绑了的话系统会自己转，
-        // 手动设 frame 反而会让胶囊在横屏时被拉变形。
-        if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
-            gDI15Window.frame = active;
-            DI15Log(@"窗口尺寸校正 %.0fx%.0f -> %.0fx%.0f",
-                    gDI15Window.bounds.size.width, gDI15Window.bounds.size.height,
-                    active.size.width, active.size.height);
-        }
+    if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
+        gDI15Window.frame = active;
+        DI15Log(@"窗口尺寸校正 -> %.0fx%.0f", active.size.width, active.size.height);
     }
 
+    CGRect cs = [UIScreen mainScreen].coordinateSpace.bounds;
+    UIInterfaceOrientation sceneOri = UIInterfaceOrientationUnknown;
+    if (gDI15Window.windowScene) sceneOri = gDI15Window.windowScene.interfaceOrientation;
+
     NSString *summary = [NSString stringWithFormat:
-        @"dev=%ld 横屏=%d 刘海在%@ active=%.0fx%.0f window=%.0fx%.0f sceneBound=%d",
-        (long)dev, (int)landscape,
-        gDI15NotchOnLeft ? @"左" : @"右",
-        active.size.width, active.size.height,
-        gDI15Window.bounds.size.width, gDI15Window.bounds.size.height,
-        (int)gDI15SceneBound];
+        @"dev=%ld cs=%.0fx%.0f scene=%ld 横屏=%d win=%.0fx%.0f",
+        (long)dev, cs.size.width, cs.size.height, (long)sceneOri,
+        (int)landscape,
+        gDI15Window.bounds.size.width, gDI15Window.bounds.size.height];
     DI15Log(@"方向 %@", summary);
 
-    // 单独存一份，避免被通知日志冲掉
+    // 累积历史（去重 + 最多 14 条），横屏那几次的记录不会被通知日志冲掉
+    static NSMutableArray<NSString *> *history = nil;
+    if (!history) history = [NSMutableArray array];
+    @synchronized (history) {
+        if (![[history lastObject] isEqualToString:summary]) {
+            [history addObject:summary];
+            while (history.count > 14) [history removeObjectAtIndex:0];
+        }
+        CFPreferencesSetAppValue(CFSTR("orientationHistory"),
+                                 (__bridge CFStringRef)[history componentsJoinedByString:@"\n"],
+                                 (__bridge CFStringRef)kDI15DiagDomain);
+    }
     CFPreferencesSetAppValue(CFSTR("lastOrientation"),
                              (__bridge CFStringRef)summary,
                              (__bridge CFStringRef)kDI15DiagDomain);
@@ -1409,28 +1418,13 @@ static void DI15SetupUI(void) {
             screen.size.width, screen.size.height,
             gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
 
-    // 优先用 initWithWindowScene: 创建，把旋转完全交给系统。
-    // 用 initWithFrame: 建的独立 window 在横屏时不会跟着转，
-    // 手动改 frame 又会让胶囊被拉变形（横屏残留的根源）。
-    UIWindowScene *targetScene = nil;
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-        if (scene.activationState == UISceneActivationStateForegroundActive) {
-            targetScene = (UIWindowScene *)scene;
-            break;
-        }
-        if (!targetScene) targetScene = (UIWindowScene *)scene;
-    }
-
-    DI15Window *win = nil;
-    if (targetScene) {
-        win = [[DI15Window alloc] initWithWindowScene:targetScene];
-        win.frame = targetScene.coordinateSpace.bounds;
-        gDI15SceneBound = YES;
-    } else {
-        win = [[DI15Window alloc] initWithFrame:screen];
-        gDI15SceneBound = NO;
-    }
+    // 故意用 initWithFrame: 且固定竖屏全屏，不绑定 windowScene。
+    // 绑 scene 会让 window 跟着 scene 旋转，而 SpringBoard 桌面固定竖屏，
+    // 结果就是「四周残影跟着旋转」。这里让它永远停在竖屏坐标系，
+    // 横屏时把整个 window 隐藏（横屏不生效开关就是干这个的）。
+    CGFloat sw = MIN(screen.size.width, screen.size.height);
+    CGFloat sh = MAX(screen.size.width, screen.size.height);
+    DI15Window *win = [[DI15Window alloc] initWithFrame:CGRectMake(0, 0, sw, sh)];
 
     // 必须高于系统通知横幅窗口（约 UIWindowLevelAlert），
     // 否则：(1) 横幅的黑色底会从岛上后面透出来（残影）；
@@ -1460,10 +1454,9 @@ static void DI15SetupUI(void) {
 
     DI15HandleOrientationChange();
 
-    DI15Log(@"window 建立 scene=%@ level=%.0f bound=%d capsule=%@",
+    DI15Log(@"window 建立 scene=%@ level=%.0f capsule=%@",
             win.windowScene ? NSStringFromClass([win.windowScene class]) : @"nil",
             win.windowLevel,
-            (int)gDI15SceneBound,
             NSStringFromCGRect(capsule.frame));
 
     __block NSInteger tick = 0;
@@ -1522,7 +1515,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.7 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.6.8 载入 ==========");
 
         // 关键：不调这个，[UIDevice currentDevice].orientation 永远返回
         // 初始值（Portrait），横屏判断恒为 false，开关自然不生效。
