@@ -1,8 +1,7 @@
 // ============================================================
-// DynamicIsland15 0.7.1
+// DynamicIsland15 0.7.2
 // 目标进程 : SpringBoard (com.apple.springboard)
-// hook     : NCNotificationShortLookViewController 的
-//            viewWillAppear: / viewWillDisappear:（通知横幅接管）
+// 横屏检测：加速度计；转回竖屏延迟 0.85s 再显示，等桌面旋转动画结束。
 // 日志     : defaults read com.jdev.dynamicisland15.diag orientationHistory
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -175,7 +174,6 @@ static void DI15LoadMediaRemote(void) {
 
 static void DI15SendMediaCommand(int command);
 
-// 2 = 播放/暂停，4 = 下一首，5 = 上一首
 static void DI15SendMediaCommand(int command) {
     if (!gDI15SendCommand) {
         DI15Log(@"媒体命令 %d 跳过：MRMediaRemoteSendCommand 不可用", command);
@@ -1183,17 +1181,31 @@ static void DI15ApplyVisibility(void) {
     BOOL shouldHide = (!enabled) || captured || landscapeHidden;
 
     if (gDI15Window.hidden != shouldHide) {
-        gDI15Window.hidden = shouldHide;
-        // 隐藏时把窗口移出屏幕：高 windowLevel 的透明层在横屏切换时
-        // hidden 不一定立刻让合成器移除图层，会残留成黑块。
         if (shouldHide) {
+            // 横屏/锁屏/录屏：立刻隐藏并移出屏幕，避免残留黑块。
+            gDI15Window.hidden = YES;
             gDI15Window.frame = CGRectZero;
+            DI15Log(@"可见性 立即隐藏 横屏隐藏=%d", (int)landscapeHidden);
+        } else if (landscapeHidden || gDI15Window.frame.size.width < 1.0) {
+            // 刚从横屏转回：SpringBoard 桌面旋转动画还没结束（实测约 0.4s
+            // 就恢复会导致岛跟着横过来、四周残影跟着转），延迟一点再显示。
+            __weak DI15Window *weakWin = gDI15Window;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                DI15Window *win = weakWin;
+                if (!win) return;
+                // 延迟期间若又变回需要隐藏，就不显示
+                if (gDI15IsLandscape && gDI15HideInLandscape) return;
+                win.hidden = NO;
+                win.frame = DI15ActiveBounds();
+                DI15Log(@"可见性 延迟恢复 frame=%@", NSStringFromCGRect(win.frame));
+            });
+            DI15Log(@"可见性 延迟0.85s恢复 横屏隐藏=%d", (int)landscapeHidden);
         } else {
+            gDI15Window.hidden = NO;
             gDI15Window.frame = DI15ActiveBounds();
+            DI15Log(@"可见性 立即恢复 frame=%@", NSStringFromCGRect(gDI15Window.frame));
         }
-        DI15Log(@"可见性 hidden=%d enabled=%d captured=%d 横屏隐藏=%d frame=%@",
-                (int)shouldHide, (int)enabled, (int)captured, (int)landscapeHidden,
-                NSStringFromCGRect(gDI15Window.frame));
     }
 }
 
@@ -1233,7 +1245,7 @@ static void DI15ShotWithCompletionHook(id self, SEL _cmd, id completion) {
     }
     DI15Log(@"截图入口触发(block) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
-        gDI15Window.hidden = YES;
+        gDI5Window.hidden = YES;
         [CATransaction flush];
         DI15Log(@"截图：隐藏岛");
     }
@@ -1301,7 +1313,7 @@ static void DI15HandleOrientationChange(void) {
     gDI15NotchOnLeft = (dev == UIDeviceOrientationLandscapeLeft);
     gDI15IsLandscape = landscape;
 
-    // 隐藏状态下不动 frame：否则会把移出屏幕的 CGRectZero 又设回全屏，黑块残留。
+    // 隐藏状态下不动 frame：避免把移出屏幕的 CGRectZero 设回全屏。
     CGRect active = DI15ActiveBounds();
     if (!gDI15Window.hidden && !CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
         gDI15Window.frame = active;
@@ -1427,7 +1439,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.7.1 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.7.2 载入 ==========");
 
         @try {
             [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
