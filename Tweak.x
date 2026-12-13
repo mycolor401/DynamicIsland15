@@ -1,5 +1,5 @@
 // ============================================================
-// DynamicIsland15 0.7.0
+// DynamicIsland15 0.7.1
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : NCNotificationShortLookViewController 的
 //            viewWillAppear: / viewWillDisappear:（通知横幅接管）
@@ -657,8 +657,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     if (_calibrating) return;
 
     if (self.state == DI15StateExpanded) {
-        // 已经展开：只把内容淡回来 + 重排，不重做「先淡出再撑开」，
-        // 否则连续来通知时会一跳一跳的。
         [_collapseTimer invalidate];
         _collapseTimer = nil;
         [UIView animateWithDuration:0.16
@@ -705,8 +703,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     CGPoint local = [self.capsule convertPoint:point fromView:self];
     if (!CGRectContainsPoint(self.capsule.bounds, local)) return nil;
 
-    // 只有展开且显示播放按钮时，才让按钮自己吃点击。
-    // 其余情况必须返回 capsule 本身，返回子视图的话手势识别器收不到事件。
     if (self.capsule.showsMediaControls && self.capsule.state == DI15StateExpanded) {
         return [self.capsule hitTest:local withEvent:event];
     }
@@ -727,9 +723,7 @@ static BOOL gDI15HookedNotifications = NO;
 static void DI15ApplyMedia(NSString *title, NSString *artist, UIImage *artwork, BOOL playing) {
     if (!gDI15Capsule) return;
 
-    if (CFAbsoluteTimeGetCurrent() < gDI15NotificationUntil) {
-        return;
-    }
+    if (CFAbsoluteTimeGetCurrent() < gDI15NotificationUntil) return;
 
     [gDI15Capsule setTitle:title subtitle:artist image:artwork];
     if (CFAbsoluteTimeGetCurrent() >= gDI15NotificationBundleUntil) {
@@ -745,9 +739,7 @@ static void DI15RequestNowPlaying(void) {
 
     gDI15GetNowPlayingInfo(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(CFDictionaryRef information) {
         if (!information) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                DI15ApplyMedia(nil, nil, nil, NO);
-            });
+            dispatch_async(dispatch_get_main_queue(), ^{ DI15ApplyMedia(nil, nil, nil, NO); });
             return;
         }
         NSDictionary *info = (__bridge NSDictionary *)information;
@@ -785,14 +777,9 @@ static void DI15RequestNowPlaying(void) {
     });
 }
 
-static void DI15MediaChangedCallback(CFNotificationCenterRef center,
-                                     void *observer,
-                                     CFNotificationName name,
-                                     const void *object,
-                                     CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        DI15RequestNowPlaying();
-    });
+static void DI15MediaChangedCallback(CFNotificationCenterRef center, void *observer,
+                                     CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{ DI15RequestNowPlaying(); });
 }
 
 #pragma mark - 通知内容提取
@@ -806,7 +793,6 @@ typedef UIImage *(*DI15AppIconFn)(id, SEL, NSString *, int, CGFloat);
 
 static UIImage *DI15AppIconForBundle(NSString *bundleID) {
     if (bundleID.length == 0) return nil;
-
     static SEL iconSel = NULL;
     static DI15AppIconFn iconFn = NULL;
     static BOOL resolved = NO;
@@ -820,7 +806,6 @@ static UIImage *DI15AppIconForBundle(NSString *bundleID) {
         DI15Log(@"App 图标接口 %s", iconFn ? "可用" : "不可用");
     }
     if (!iconFn) return nil;
-
     UIImage *icon = nil;
     @try {
         icon = iconFn([UIImage class], iconSel, bundleID, 2, 3.0);
@@ -835,22 +820,13 @@ static void DI15ExtractNotification(id request, NSString **titleOut, NSString **
     NSString *message = nil;
     UIImage *icon = nil;
     NSString *bundleID = nil;
-
     @try {
         id content = nil;
-        if ([request respondsToSelector:@selector(content)]) {
-            content = [request performSelector:@selector(content)];
-        }
+        if ([request respondsToSelector:@selector(content)]) content = [request performSelector:@selector(content)];
         if (content) {
-            if ([content respondsToSelector:@selector(title)]) {
-                title = DI15SafeString([content performSelector:@selector(title)]);
-            }
-            if ([content respondsToSelector:@selector(message)]) {
-                message = DI15SafeString([content performSelector:@selector(message)]);
-            }
-            if (message.length == 0 && [content respondsToSelector:@selector(header)]) {
-                message = DI15SafeString([content performSelector:@selector(header)]);
-            }
+            if ([content respondsToSelector:@selector(title)]) title = DI15SafeString([content performSelector:@selector(title)]);
+            if ([content respondsToSelector:@selector(message)]) message = DI15SafeString([content performSelector:@selector(message)]);
+            if (message.length == 0 && [content respondsToSelector:@selector(header)]) message = DI15SafeString([content performSelector:@selector(header)]);
             if ([content respondsToSelector:@selector(icon)]) {
                 id iconObject = [content performSelector:@selector(icon)];
                 if ([iconObject isKindOfClass:[UIImage class]]) icon = iconObject;
@@ -866,15 +842,12 @@ static void DI15ExtractNotification(id request, NSString **titleOut, NSString **
     } @catch (NSException *exception) {
         DI15Log(@"提取通知异常: %@", exception);
     }
-
     if (titleOut) *titleOut = title;
     if (messageOut) *messageOut = message;
     if (iconOut) *iconOut = icon;
     if (bundleIDOut) *bundleIDOut = bundleID;
 }
 
-// 跳转到对应 App。全程用 runtime 调用，不声明 @interface ——
-// 只声明不实现的话 [Cls method] 会生成 _OBJC_CLASS_$_Cls 引用，链接时找不到符号。
 static void DI15OpenBundleID(NSString *bundleID) {
     if (bundleID.length == 0) return;
     DI15Log(@"跳转 App %@", bundleID);
@@ -912,20 +885,17 @@ static void DI15OpenBundleID(NSString *bundleID) {
             DI15Log(@"LSApplicationWorkspace 异常: %@", exception);
         }
     }
-
     DI15Log(@"没有可用的跳转接口");
 }
 
 static void DI15ShowNotification(id request) {
     if (!gDI15Capsule) return;
-
     NSString *title = nil;
     NSString *message = nil;
     UIImage *icon = nil;
     NSString *bundleID = nil;
     DI15ExtractNotification(request, &title, &message, &icon, &bundleID);
     if (title.length == 0 && message.length == 0) return;
-
     if (!icon) icon = DI15AppIconForBundle(bundleID);
 
     DI15Log(@"通知接管 title=%@ msg=%@ icon=%@ bundle=%@",
@@ -935,10 +905,8 @@ static void DI15ShowNotification(id request) {
     [gDI15Capsule setTitle:title ?: @"通知" subtitle:message image:icon];
     gDI15Capsule.notificationBundleID = bundleID;
     gDI15NotificationBundleUntil = CFAbsoluteTimeGetCurrent() + 30.0;
-
     gDI15NotificationUntil = CFAbsoluteTimeGetCurrent() + gDI15NotificationDuration + 1.0;
     DI15Log(@"通知锁定媒体刷新 %.0f 秒", gDI15NotificationDuration + 1.0);
-
     [gDI15Capsule showExpandedWithAutoCollapse:gDI15NotificationDuration];
 }
 
@@ -948,36 +916,24 @@ static void DI15ShowNotification(id request) {
 @property (nonatomic, readonly) id content;
 @property (nonatomic, readonly) NSString *sectionIdentifier;
 @end
-
 @interface NCNotificationViewController : UIViewController
 @property (nonatomic, copy) NCNotificationRequest *notificationRequest;
 @end
-
 @interface NCNotificationShortLookViewController : NCNotificationViewController
 @end
 
 static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
     if (!vc) return NO;
-
     UIView *view = vc.view.superview;
     while (view) {
         NSString *cls = NSStringFromClass([view class]);
-        if ([cls containsString:@"NotificationList"] ||
-            [cls containsString:@"CoverSheet"] ||
-            [cls containsString:@"LongLook"]) {
-            return YES;
-        }
+        if ([cls containsString:@"NotificationList"] || [cls containsString:@"CoverSheet"] || [cls containsString:@"LongLook"]) return YES;
         view = view.superview;
     }
-
     UIViewController *parent = vc.parentViewController;
     while (parent) {
         NSString *cls = NSStringFromClass([parent class]);
-        if ([cls containsString:@"NotificationList"] ||
-            [cls containsString:@"CoverSheet"] ||
-            [cls containsString:@"LongLook"]) {
-            return YES;
-        }
+        if ([cls containsString:@"NotificationList"] || [cls containsString:@"CoverSheet"] || [cls containsString:@"LongLook"]) return YES;
         parent = parent.parentViewController;
     }
     return NO;
@@ -991,35 +947,27 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
     %orig;
     @try {
         if (!DI15PrefBool(@"notifyEnabled", YES)) return;
-
         if (DI15IsNotificationCenterContext(self)) {
             self.view.hidden = NO;
             self.view.alpha = 1.0;
             return;
         }
-
         NCNotificationRequest *request = nil;
-        if ([self respondsToSelector:@selector(notificationRequest)]) {
-            request = [self notificationRequest];
-        }
+        if ([self respondsToSelector:@selector(notificationRequest)]) request = [self notificationRequest];
         if (!request) return;
 
         self.view.hidden = YES;
         self.view.alpha = 0.0;
 
         UIView *container = self.view.superview;
-        if (container) {
-            container.userInteractionEnabled = NO;
-        }
+        if (container) container.userInteractionEnabled = NO;
 
         UIViewController *target = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             target.view.hidden = YES;
             target.view.alpha = 0.0;
         });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             target.view.hidden = YES;
             target.view.alpha = 0.0;
         });
@@ -1036,9 +984,7 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
     %orig;
     @try {
         UIView *container = self.view.superview;
-        if (container) {
-            container.userInteractionEnabled = YES;
-        }
+        if (container) container.userInteractionEnabled = YES;
         DI15Log(@"横幅 VC 将消失，保持隐藏");
     } @catch (__unused NSException *exception) {
     }
@@ -1060,7 +1006,6 @@ static BOOL DI15ClassResponds(Class cls, SEL sel) {
 
 static void DI15InstallNotificationHooks(void) {
     if (gDI15HookedNotifications) return;
-
     Class cls = objc_getClass("NCNotificationShortLookViewController");
     if (!cls) {
         DI15Log(@"通知 hook 跳过：NCNotificationShortLookViewController 不存在");
@@ -1070,7 +1015,6 @@ static void DI15InstallNotificationHooks(void) {
         DI15Log(@"通知 hook 跳过：viewWillAppear: 签名不匹配");
         return;
     }
-
     gDI15HookedNotifications = YES;
     %init(DI15NotificationHooks);
     DI15Log(@"通知 hook 已挂载");
@@ -1103,7 +1047,6 @@ static void DI15CheckPrefsChanged(void) {
 
         dispatch_async(dispatch_get_main_queue(), ^{
             gDI15PrefsPolling = NO;
-
             if (!gDI15Window || !gDI15Capsule) return;
 
             if (enabled != gDI15LastEnabled) {
@@ -1125,17 +1068,12 @@ static void DI15CheckPrefsChanged(void) {
                 gDI15UseBlur = (useBlur != 0);
                 DI15Log(@"prefs: 毛玻璃背景=%d", useBlur);
                 if (gDI15Capsule) {
-                    [gDI15Capsule applyBackgroundForExpanded:(gDI15Capsule.state == DI15StateExpanded)
-                                                    animated:YES];
+                    [gDI15Capsule applyBackgroundForExpanded:(gDI15Capsule.state == DI15StateExpanded) animated:YES];
                 }
             }
 
-            if (fabs(w - gDI15LastWidth) < 0.01 &&
-                fabs(h - gDI15LastHeight) < 0.01 &&
-                fabs(t - gDI15LastTop) < 0.01 &&
-                fabs(et - gDI15LastExpandedTop) < 0.01) {
-                return;
-            }
+            if (fabs(w - gDI15LastWidth) < 0.01 && fabs(h - gDI15LastHeight) < 0.01 &&
+                fabs(t - gDI15LastTop) < 0.01 && fabs(et - gDI15LastExpandedTop) < 0.01) return;
 
             gDI15IslandWidth = w;
             gDI15IslandHeight = h;
@@ -1169,8 +1107,6 @@ static BOOL DI15IsScreenCaptured(void) {
 
 static void DI15HandleOrientationChange(void);
 
-// 用加速度计判断横竖屏。重力向量横持时 |x| 占主导、竖持时 |y| 占主导，
-// 完全不依赖 UIKit 的方向状态（那套在 SpringBoard 里实测全是死的）。
 static void DI15StartMotionUpdates(void) {
     if (gDI15Motion) return;
     gDI15Motion = [[CMMotionManager alloc] init];
@@ -1178,7 +1114,6 @@ static void DI15StartMotionUpdates(void) {
         DI15Log(@"加速度计不可用，方向只能退回 UIKit 猜测");
         return;
     }
-
     gDI15Motion.accelerometerUpdateInterval = 0.25;
     [gDI15Motion startAccelerometerUpdatesToQueue:[NSOperationQueue mainQueue]
                                      withHandler:^(CMAccelerometerData *data, NSError *error) {
@@ -1188,24 +1123,15 @@ static void DI15StartMotionUpdates(void) {
         double fx = fabs(ax);
         double fy = fabs(ay);
         double mag = sqrt(fx * fx + fy * fy);
-
-        // SpringBoard 读到的加速度被系统缩放（实测竖持幅值仅 0.14，正常应为 1.0），
-        // 绝对阈值 0.55 会让就绪永远为 0。改成相对比较：只看 |x| 与 |y| 谁主导。
-        if (mag < 0.05) {
-            return;
-        }
+        if (mag < 0.05) return;
 
         BOOL landscape;
         if (fx > fy) {
             landscape = YES;
-            gDI15LastDeviceOrientation = (ax < 0)
-                ? UIDeviceOrientationLandscapeLeft
-                : UIDeviceOrientationLandscapeRight;
+            gDI15LastDeviceOrientation = (ax < 0) ? UIDeviceOrientationLandscapeLeft : UIDeviceOrientationLandscapeRight;
         } else {
             landscape = NO;
-            gDI15LastDeviceOrientation = (ay < 0)
-                ? UIDeviceOrientationPortrait
-                : UIDeviceOrientationPortraitUpsideDown;
+            gDI15LastDeviceOrientation = (ay < 0) ? UIDeviceOrientationPortrait : UIDeviceOrientationPortraitUpsideDown;
         }
 
         gDI15MotionReady = YES;
@@ -1215,18 +1141,14 @@ static void DI15StartMotionUpdates(void) {
     }];
 }
 
-// 是否横屏。加速度计一旦有值就只信它。
 static BOOL DI15IsLandscapeNow(void) {
     if (gDI15MotionReady) return gDI15MotionLandscape;
-
     UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
-    if (dev == UIDeviceOrientationLandscapeLeft ||
-        dev == UIDeviceOrientationLandscapeRight) {
+    if (dev == UIDeviceOrientationLandscapeLeft || dev == UIDeviceOrientationLandscapeRight) {
         gDI15LastDeviceOrientation = dev;
         return YES;
     }
-    if (dev == UIDeviceOrientationPortrait ||
-        dev == UIDeviceOrientationPortraitUpsideDown) {
+    if (dev == UIDeviceOrientationPortrait || dev == UIDeviceOrientationPortraitUpsideDown) {
         gDI15LastDeviceOrientation = dev;
         return NO;
     }
@@ -1234,18 +1156,16 @@ static BOOL DI15IsLandscapeNow(void) {
             gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeRight);
 }
 
-// window 永远竖屏全屏；横屏靠隐藏解决，不改尺寸（改尺寸就会被拉变形）
 static CGRect DI15ActiveBounds(void) {
     CGRect base = [UIScreen mainScreen].bounds;
-    CGFloat w = MIN(base.size.width, base.size.height);
-    CGFloat h = MAX(base.size.width, base.size.height);
-    return CGRectMake(0, 0, w, h);
+    return CGRectMake(0, 0, MIN(base.size.width, base.size.height), MAX(base.size.width, base.size.height));
 }
 
 static void DI15SyncOrientationIfNeeded(void) {
     if (!gDI15Window) return;
     BOOL landscape = DI15IsLandscapeNow();
     if (landscape == gDI15IsLandscape) {
+        if (gDI15Window.hidden) return;
         CGRect active = DI15ActiveBounds();
         if (CGSizeEqualToSize(gDI15Window.frame.size, active.size)) return;
     }
@@ -1264,8 +1184,16 @@ static void DI15ApplyVisibility(void) {
 
     if (gDI15Window.hidden != shouldHide) {
         gDI15Window.hidden = shouldHide;
-        DI15Log(@"可见性 hidden=%d enabled=%d captured=%d 横屏隐藏=%d",
-                (int)shouldHide, (int)enabled, (int)captured, (int)landscapeHidden);
+        // 隐藏时把窗口移出屏幕：高 windowLevel 的透明层在横屏切换时
+        // hidden 不一定立刻让合成器移除图层，会残留成黑块。
+        if (shouldHide) {
+            gDI15Window.frame = CGRectZero;
+        } else {
+            gDI15Window.frame = DI15ActiveBounds();
+        }
+        DI15Log(@"可见性 hidden=%d enabled=%d captured=%d 横屏隐藏=%d frame=%@",
+                (int)shouldHide, (int)enabled, (int)captured, (int)landscapeHidden,
+                NSStringFromCGRect(gDI15Window.frame));
     }
 }
 
@@ -1277,24 +1205,19 @@ static void DI15ScreenshotHookIMP(id self, SEL _cmd) {
     NSString *name = NSStringFromSelector(_cmd);
     NSValue *value = gDI15ShotOrigIMPs[name];
     void (*orig)(id, SEL) = value ? (void (*)(id, SEL))[value pointerValue] : NULL;
-
     if (!DI15PrefBool(@"hideWhenScreenshot", YES)) {
         if (orig) orig(self, _cmd);
         return;
     }
-
     DI15Log(@"截图入口触发(无参) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
         gDI15Window.hidden = YES;
         [CATransaction flush];
         DI15Log(@"截图：隐藏岛");
     }
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (orig) orig(self, _cmd);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             DI15ApplyVisibility();
         });
     });
@@ -1304,24 +1227,19 @@ static void DI15ShotWithCompletionHook(id self, SEL _cmd, id completion) {
     NSString *name = NSStringFromSelector(_cmd);
     NSValue *value = gDI15ShotOrigIMPs[name];
     void (*orig)(id, SEL, id) = value ? (void (*)(id, SEL, id))[value pointerValue] : NULL;
-
     if (!DI15PrefBool(@"hideWhenScreenshot", YES)) {
         if (orig) orig(self, _cmd, completion);
         return;
     }
-
     DI15Log(@"截图入口触发(block) %@", name);
     if (gDI15Window && !gDI15Window.hidden) {
         gDI15Window.hidden = YES;
         [CATransaction flush];
         DI15Log(@"截图：隐藏岛");
     }
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (orig) orig(self, _cmd, completion);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             DI15ApplyVisibility();
         });
     });
@@ -1331,7 +1249,6 @@ static void DI15InstallScreenshotHooks(void) {
     static BOOL done = NO;
     if (done) return;
     done = YES;
-
     gDI15ShotOrigIMPs = [NSMutableDictionary dictionary];
 
     unsigned int classCount = 0;
@@ -1343,7 +1260,6 @@ static void DI15InstallScreenshotHooks(void) {
         Class cls = classes[i];
         const char *className = class_getName(cls);
         if (!className) continue;
-
         NSString *name = [NSString stringWithUTF8String:className];
         if (![name containsString:@"Screen"] && ![name containsString:@"Shot"]) continue;
 
@@ -1352,10 +1268,7 @@ static void DI15InstallScreenshotHooks(void) {
         for (unsigned int j = 0; j < count; j++) {
             SEL sel = method_getName(methods[j]);
             NSString *selectorName = NSStringFromSelector(sel);
-            if ([selectorName rangeOfString:@"screenshot" options:NSCaseInsensitiveSearch].location == NSNotFound) {
-                continue;
-            }
-
+            if ([selectorName rangeOfString:@"screenshot" options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
             const char *enc = method_getTypeEncoding(methods[j]);
             if (!enc) continue;
 
@@ -1368,7 +1281,6 @@ static void DI15InstallScreenshotHooks(void) {
                 DI15Log(@"跳过 %@ %@ 编码=%s", name, selectorName, enc);
                 continue;
             }
-
             if (orig) {
                 gDI15ShotOrigIMPs[selectorName] = [NSValue valueWithPointer:orig];
                 hooked++;
@@ -1378,7 +1290,6 @@ static void DI15InstallScreenshotHooks(void) {
         if (methods) free(methods);
     }
     if (classes) free(classes);
-
     DI15Log(@"截图 hook 完成，共 %ld 个", (long)hooked);
 }
 
@@ -1390,8 +1301,9 @@ static void DI15HandleOrientationChange(void) {
     gDI15NotchOnLeft = (dev == UIDeviceOrientationLandscapeLeft);
     gDI15IsLandscape = landscape;
 
+    // 隐藏状态下不动 frame：否则会把移出屏幕的 CGRectZero 又设回全屏，黑块残留。
     CGRect active = DI15ActiveBounds();
-    if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
+    if (!gDI15Window.hidden && !CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
         gDI15Window.frame = active;
         DI15Log(@"窗口尺寸校正 -> %.0fx%.0f", active.size.width, active.size.height);
     }
@@ -1418,23 +1330,16 @@ static void DI15HandleOrientationChange(void) {
                                  (__bridge CFStringRef)[history componentsJoinedByString:@"\n"],
                                  (__bridge CFStringRef)kDI15DiagDomain);
     }
-    CFPreferencesSetAppValue(CFSTR("lastOrientation"),
-                             (__bridge CFStringRef)summary,
-                             (__bridge CFStringRef)kDI15DiagDomain);
+    CFPreferencesSetAppValue(CFSTR("lastOrientation"), (__bridge CFStringRef)summary, (__bridge CFStringRef)kDI15DiagDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15DiagDomain);
 
     DI15ApplyVisibility();
     DI15Relayout(NO);
 }
 
-static void DI15OrientationChanged(CFNotificationCenterRef center,
-                                   void *observer,
-                                   CFNotificationName name,
-                                   const void *object,
-                                   CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        DI15HandleOrientationChange();
-    });
+static void DI15OrientationChanged(CFNotificationCenterRef center, void *observer,
+                                   CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{ DI15HandleOrientationChange(); });
 }
 
 #pragma mark - 初始化
@@ -1445,7 +1350,6 @@ static void DI15SetupUI(void) {
         return;
     }
     if (gDI15Window || gDI15DidSetup) return;
-
     if (!NSClassFromString(@"UIWindow")) {
         DI15Log(@"UIWindow 不存在，放弃");
         return;
@@ -1454,8 +1358,7 @@ static void DI15SetupUI(void) {
     DI15LoadGeometryPrefs();
     CGRect screen = [UIScreen mainScreen].bounds;
     DI15Log(@"setup screen=%.0fx%.0f 岛宽=%.0f 高=%.0f top=%.0f",
-            screen.size.width, screen.size.height,
-            gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
+            screen.size.width, screen.size.height, gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
 
     CGFloat sw = MIN(screen.size.width, screen.size.height);
     CGFloat sh = MAX(screen.size.width, screen.size.height);
@@ -1486,8 +1389,7 @@ static void DI15SetupUI(void) {
 
     DI15Log(@"window 建立 scene=%@ level=%.0f capsule=%@",
             win.windowScene ? NSStringFromClass([win.windowScene class]) : @"nil",
-            win.windowLevel,
-            NSStringFromCGRect(capsule.frame));
+            win.windowLevel, NSStringFromCGRect(capsule.frame));
 
     __block NSInteger tick = 0;
     if (!gDI15Ticker) {
@@ -1503,39 +1405,19 @@ static void DI15SetupUI(void) {
     }
 
     if (gDI15RegisterNowPlaying) {
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                                        NULL,
-                                        DI15MediaChangedCallback,
-                                        CFSTR("kMRMediaRemoteNowPlayingInfoDidChangeNotification"),
-                                        NULL,
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, DI15MediaChangedCallback,
+                                        CFSTR("kMRMediaRemoteNowPlayingInfoDidChangeNotification"), NULL,
                                         CFNotificationSuspensionBehaviorDeliverImmediately);
     }
-
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                                    NULL,
-                                    DI15OrientationChanged,
-                                    CFSTR("com.apple.springboard.orientationchanged"),
-                                    NULL,
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, DI15OrientationChanged,
+                                    CFSTR("com.apple.springboard.orientationchanged"), NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
 
-    [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
-                                                      object:nil
-                                                       queue:[NSOperationQueue mainQueue]
-                                                  usingBlock:^(__unused NSNotification *note) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            DI15HandleOrientationChange();
-        });
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ DI15HandleOrientationChange(); });
     }];
-
-    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification
-                                                      object:nil
-                                                       queue:[NSOperationQueue mainQueue]
-                                                  usingBlock:^(__unused NSNotification *note) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            DI15HandleOrientationChange();
-        });
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ DI15HandleOrientationChange(); });
     }];
 
     DI15RequestNowPlaying();
@@ -1545,15 +1427,13 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.7.0 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.7.1 载入 ==========");
 
         @try {
             [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
         } @catch (__unused NSException *exception) {
         }
-
         DI15StartMotionUpdates();
-
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
@@ -1561,29 +1441,13 @@ static void DI15Bootstrap(void) {
             return;
         }
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            DI15SetupUI();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ DI15SetupUI(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (!gDI15Window) DI15SetupUI(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @try { DI15InstallNotificationHooks(); } @catch (NSException *exception) { DI15Log(@"安装通知 hook 异常: %@", exception); }
         });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (!gDI15Window) DI15SetupUI();
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            @try {
-                DI15InstallNotificationHooks();
-            } @catch (NSException *exception) {
-                DI15Log(@"安装通知 hook 异常: %@", exception);
-            }
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            @try {
-                DI15InstallScreenshotHooks();
-            } @catch (NSException *exception) {
-                DI15Log(@"安装截图 hook 异常: %@", exception);
-            }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @try { DI15InstallScreenshotHooks(); } @catch (NSException *exception) { DI15Log(@"安装截图 hook 异常: %@", exception); }
         });
     });
 }
