@@ -116,9 +116,6 @@ static BOOL gDI15UseBlur = NO;
 static NSTimeInterval gDI15NotificationBundleUntil = 0;
 static UIDeviceOrientation gDI15LastDeviceOrientation = UIDeviceOrientationPortrait;
 
-// 加速度计：这台机器上唯一真正在动的方向信号。
-// UIKit 那套（statusBarOrientation / windowScene.interfaceOrientation /
-// UIDevice.orientation / coordinateSpace）在 SpringBoard 里实测全都不变。
 static CMMotionManager *gDI15Motion = nil;
 static BOOL gDI15MotionReady = NO;
 static BOOL gDI15MotionLandscape = NO;
@@ -283,7 +280,6 @@ static void DI15OpenBundleID(NSString *bundleID);
         press.minimumPressDuration = 0.8;
         [self addGestureRecognizer:press];
 
-        // 上滑收起横幅；来新通知会自动重新展开
         UISwipeGestureRecognizer *swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self
                                                                                      action:@selector(handleSwipeUp:)];
         swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
@@ -656,8 +652,7 @@ static void DI15OpenBundleID(NSString *bundleID);
     if (_calibrating) return;
 
     if (self.state == DI15StateExpanded) {
-        // 已经展开：只把内容淡回来 + 重排，不重做「先淡出再撑开」，
-        // 否则连续来通知时会一跳一跳的。
+        // 已经展开：只把内容淡回来 + 重排，不重做「先淡出再撑开」
         [_collapseTimer invalidate];
         _collapseTimer = nil;
         [UIView animateWithDuration:0.16
@@ -705,7 +700,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     if (!CGRectContainsPoint(self.capsule.bounds, local)) return nil;
 
     // 只有展开且显示播放按钮时，才让按钮自己吃点击。
-    // 其余情况必须返回 capsule 本身，返回子视图的话手势识别器收不到事件。
     if (self.capsule.showsMediaControls && self.capsule.state == DI15StateExpanded) {
         return [self.capsule hitTest:local withEvent:event];
     }
@@ -928,7 +922,7 @@ static void DI15ShowNotification(id request) {
     if (!icon) icon = DI15AppIconForBundle(bundleID);
 
     DI15Log(@"通知接管 title=%@ msg=%@ icon=%@ bundle=%@",
-            title ?: @"(空)", message ?: @"(空)", icon ? @有 : @"无", bundleID ?: @"?");
+            title ?: @"(空)", message ?: @"(空)", icon ? @"有" : @"无", bundleID ?: @"?");
 
     gDI15Capsule.showsMediaControls = NO;
     [gDI15Capsule setTitle:title ?: @"通知" subtitle:message image:icon];
@@ -1006,8 +1000,7 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
         self.view.hidden = YES;
         self.view.alpha = 0.0;
 
-        // 系统横幅的父容器同样会抢触摸，一并关掉交互，
-        // 让整块区域的点击都落到我们的胶囊上。
+        // 系统横幅的父容器同样会抢触摸，一并关掉交互
         UIView *container = self.view.superview;
         if (container) {
             container.userInteractionEnabled = NO;
@@ -1036,7 +1029,6 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
     @try {
-        // 不恢复 visible，否则横幅收起瞬间原生横幅会闪出来（残影）。
         UIView *container = self.view.superview;
         if (container) {
             container.userInteractionEnabled = YES;
@@ -1193,7 +1185,6 @@ static void DI15StartMotionUpdates(void) {
         BOOL landscape;
         if (fx > 0.55 && fx > fy) {
             landscape = YES;
-            // x 为负 = 设备向左转（刘海朝左）
             gDI15LastDeviceOrientation = (ax < 0)
                 ? UIDeviceOrientationLandscapeLeft
                 : UIDeviceOrientationLandscapeRight;
@@ -1465,9 +1456,6 @@ static void DI15SetupUI(void) {
     CGFloat sh = MAX(screen.size.width, screen.size.height);
     DI15Window *win = [[DI15Window alloc] initWithFrame:CGRectMake(0, 0, sw, sh)];
 
-    // 必须高于系统通知横幅窗口（约 UIWindowLevelAlert），
-    // 否则：(1) 横幅的黑色底会从岛上后面透出来（残影）；
-    //       (2) 点击被横幅容器吃掉，只有落在我们胶囊上那一小块才有反应。
     win.windowLevel = UIWindowLevelAlert + 10;
     win.backgroundColor = [UIColor clearColor];
     win.opaque = NO;
@@ -1475,7 +1463,6 @@ static void DI15SetupUI(void) {
     UIViewController *rootVC = [[UIViewController alloc] init];
     rootVC.view.backgroundColor = [UIColor clearColor];
     // 必须 YES：祖先 userInteractionEnabled=NO 会让挂在子视图上的手势识别器收不到触摸。
-    // 穿透由本 window 的 hitTest 负责，超出胶囊范围返回 nil。
     rootVC.view.userInteractionEnabled = YES;
     win.rootViewController = rootVC;
 
