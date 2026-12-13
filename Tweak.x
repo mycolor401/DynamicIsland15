@@ -1,5 +1,5 @@
 // ============================================================
-// DynamicIsland15 0.6.3
+// DynamicIsland15 0.6.4
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : 仅一处 —— NCNotificationShortLookViewController 的
 //            viewWillAppear: / viewWillDisappear:（通知横幅接管）
@@ -489,6 +489,10 @@ static void DI15OpenBundleID(NSString *bundleID);
 }
 
 - (void)handleTap {
+    DI15Log(@"胶囊被点 state=%d bundle=%@ 剩余=%.0fs",
+            (int)self.state, self.notificationBundleID ?: @"(无)",
+            gDI15NotificationBundleUntil - CFAbsoluteTimeGetCurrent());
+
     // 岛上显示的是通知时，点击直接跳到对应 App（收起后 30 秒内仍有效）
     BOOL notificationAlive = (self.notificationBundleID.length > 0 &&
                               CFAbsoluteTimeGetCurrent() < gDI15NotificationBundleUntil);
@@ -1160,15 +1164,46 @@ static BOOL DI15IsScreenCaptured(void) {
     return ((DI15CaptureFn)objc_msgSend)([UIScreen mainScreen], captureSel);
 }
 
+// 取当前真实窗口坐标空间。
+// 注意：[UIScreen mainScreen].bounds 在任何方向下都返回竖屏尺寸（428x926），
+// 用它判断横屏永远是 false，window.frame 也就永远被设成竖屏尺寸 ——
+// 横屏时窗口和屏幕对不上，留下一大块黑。必须走 windowScene。
+static CGRect DI15ActiveBounds(void) {
+    if (gDI15Window) {
+        UIWindowScene *scene = gDI15Window.windowScene;
+        if (scene) return scene.coordinateSpace.bounds;
+    }
+    return [UIScreen mainScreen].bounds;
+}
+
+// 当前界面方向。SpringBoard 里 statusBarOrientation 常是 Unknown，
+// 优先用 windowScene 的 interfaceOrientation。
+static UIInterfaceOrientation DI15ActiveOrientation(void) {
+    if (gDI15Window) {
+        UIWindowScene *scene = gDI15Window.windowScene;
+        if (scene) {
+            UIInterfaceOrientation o = scene.interfaceOrientation;
+            if (o != UIInterfaceOrientationUnknown) return o;
+        }
+    }
+    UIInterfaceOrientation o = [UIApplication sharedApplication].statusBarOrientation;
+    if (o != UIInterfaceOrientationUnknown) return o;
+
+    // 最后退路：看坐标空间长宽比
+    CGRect b = DI15ActiveBounds();
+    if (b.size.width > b.size.height) return UIInterfaceOrientationLandscapeRight;
+    return UIInterfaceOrientationPortrait;
+}
+
 static void DI15HandleOrientationChange(void);
 
 // 每秒兜底：漏掉方向通知、或 window frame 没跟上时自愈
 static void DI15SyncOrientationIfNeeded(void) {
     if (!gDI15Window) return;
-    CGRect screenBounds = [UIScreen mainScreen].bounds;
-    BOOL landscape = (screenBounds.size.width > screenBounds.size.height);
+    CGRect active = DI15ActiveBounds();
+    BOOL landscape = (active.size.width > active.size.height);
     if (landscape == gDI15IsLandscape &&
-        CGRectEqualToRect(gDI15Window.frame, screenBounds)) {
+        CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
         return;
     }
     DI15HandleOrientationChange();
@@ -1309,26 +1344,25 @@ static void DI15InstallScreenshotHooks(void) {
 static void DI15HandleOrientationChange(void) {
     if (!gDI15Window) return;
 
-    // 横竖屏一律以屏幕真实 bounds 为准。
-    // 这个 window 没绑定 windowScene，旋转时系统不会帮它改 frame，
-    // 所以必须自己同步，否则横屏看完视频退回桌面会留下一块黑。
-    CGRect screenBounds = [UIScreen mainScreen].bounds;
-    BOOL landscape = (screenBounds.size.width > screenBounds.size.height);
-
-    UIInterfaceOrientation iface = [UIApplication sharedApplication].statusBarOrientation;
+    UIInterfaceOrientation iface = DI15ActiveOrientation();
+    BOOL landscape = (iface == UIInterfaceOrientationLandscapeLeft ||
+                      iface == UIInterfaceOrientationLandscapeRight);
     // LandscapeLeft = 设备向左转，刘海在左侧
     gDI15NotchOnLeft = (iface == UIInterfaceOrientationLandscapeLeft);
     gDI15IsLandscape = landscape;
 
-    if (!CGRectEqualToRect(gDI15Window.frame, screenBounds)) {
-        gDI15Window.frame = screenBounds;
+    // 用窗口坐标空间同步尺寸，横屏才是 926x428，不是屏幕的 428x926
+    CGRect active = DI15ActiveBounds();
+    if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
+        gDI15Window.frame = CGRectMake(0, 0, active.size.width, active.size.height);
     }
 
-    DI15Log(@"方向 iface=%ld 横屏=%d 刘海在%s window=%.0fx%.0f screen=%.0fx%.0f",
+    DI15Log(@"方向 iface=%ld 横屏=%d 刘海在%@ active=%.0fx%.0f window=%.0fx%.0f screen=%.0fx%.0f",
             (long)iface, (int)landscape,
             gDI15NotchOnLeft ? @"左" : @"右",
+            active.size.width, active.size.height,
             gDI15Window.bounds.size.width, gDI15Window.bounds.size.height,
-            screenBounds.size.width, screenBounds.size.height);
+            [UIScreen mainScreen].bounds.size.width, [UIScreen mainScreen].bounds.size.height);
 
     DI15ApplyVisibility();
     DI15Relayout(NO);
@@ -1371,7 +1405,10 @@ static void DI15SetupUI(void) {
 
     UIViewController *rootVC = [[UIViewController alloc] init];
     rootVC.view.backgroundColor = [UIColor clearColor];
-    rootVC.view.userInteractionEnabled = NO;
+    // 必须 YES：祖先 userInteractionEnabled=NO 会让挂在子视图上的手势识别器
+    // 收不到触摸（表现就是「只有点到图标那块才响应」）。穿透由本 window 的
+    // hitTest 负责，超出胶囊范围直接返回 nil，不会挡到下面的 App。
+    rootVC.view.userInteractionEnabled = YES;
     win.rootViewController = rootVC;
 
     DI15CapsuleView *capsule = [[DI15CapsuleView alloc] initWithFrame:CGRectZero];
@@ -1386,7 +1423,8 @@ static void DI15SetupUI(void) {
     gDI15DidSetup = YES;
     gDI15LastEnabled = 1;
 
-    [capsule layoutForWindowBounds:win.bounds animated:NO];
+    // 建立后立刻按真实坐标空间校正一次
+    DI15HandleOrientationChange();
 
     DI15Log(@"window 建立 scene=%@ capsule=%@",
             win.windowScene ? NSStringFromClass([win.windowScene class]) : @"nil",
@@ -1425,7 +1463,7 @@ static void DI15SetupUI(void) {
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]
                                                   usingBlock:^(__unused NSNotification *note) {
-        // 设备方向通知比界面方向早，等一下再读 statusBarOrientation
+        // 设备方向通知比界面方向早，等一下再读方向
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             DI15HandleOrientationChange();
@@ -1449,7 +1487,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.3 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.6.4 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
