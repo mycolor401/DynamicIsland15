@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.6.4
+Version: 0.6.5
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。修横屏窗口尺寸错误（改用 windowScene 坐标空间）、修整块横幅点击（祖先视图不再拦手势）。
+Description: iOS 15 灵动岛。横屏检测改用设备物理方向（SpringBoard 的界面方向恒为 Portrait）、window 宽高按方向强制交换、消除横幅原生残影。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
