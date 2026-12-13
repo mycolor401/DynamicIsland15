@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.6.3
+Version: 0.6.4
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。修横屏退回桌面残留黑块；整块横幅可点跳转；新增纯黑/毛玻璃背景开关。
+Description: iOS 15 灵动岛。修横屏窗口尺寸错误（改用 windowScene 坐标空间）、修整块横幅点击（祖先视图不再拦手势）。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
