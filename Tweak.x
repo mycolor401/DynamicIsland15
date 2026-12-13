@@ -1,5 +1,5 @@
 // ============================================================
-// DynamicIsland15 0.6.4
+// DynamicIsland15 0.6.5
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : 仅一处 —— NCNotificationShortLookViewController 的
 //            viewWillAppear: / viewWillDisappear:（通知横幅接管）
@@ -124,6 +124,9 @@ static BOOL gDI15UseBlur = NO;          // 横幅背景：NO=纯黑 YES=毛玻�
 
 // 通知点按跳转的有效期：通知收起后一段时间内点胶囊仍能跳
 static NSTimeInterval gDI15NotificationBundleUntil = 0;
+
+// 上一次已知的设备物理方向。faceUp/faceDown 时沿用这个值。
+static UIDeviceOrientation gDI15LastDeviceOrientation = UIDeviceOrientationPortrait;
 
 static void DI15LoadGeometryPrefs(void) {
     gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 160.0);
@@ -1021,6 +1024,20 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
         self.view.hidden = YES;
         self.view.alpha = 0.0;
 
+        // 系统有时在 viewDidAppear 之后自己又把横幅显示出来（表现为
+        // 岛上内容后面透出一截原生横幅），这里补两刀压住。
+        UIViewController *target = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            target.view.hidden = YES;
+            target.view.alpha = 0.0;
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            target.view.hidden = YES;
+            target.view.alpha = 0.0;
+        });
+
         DI15ShowNotification(request);
     } @catch (NSException *exception) {
         DI15Log(@"通知 hook 异常: %@", exception);
@@ -1032,9 +1049,10 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
     @try {
-        // 横幅消失后把视图恢复，防止同一实例被复用时还是隐藏的
-        self.view.hidden = NO;
-        self.view.alpha = 1.0;
+        // 这里故意不恢复 visible。
+        // 一恢复，横幅收起瞬间原生横幅会闪出来（用户看到的「残影」）。
+        // 复用时 viewWillAppear 会重新判定：通知中心/锁屏场景走强制恢复分支。
+        DI15Log(@"横幅 VC 将消失，保持隐藏");
     } @catch (__unused NSException *exception) {
     }
 }
@@ -1164,35 +1182,39 @@ static BOOL DI15IsScreenCaptured(void) {
     return ((DI15CaptureFn)objc_msgSend)([UIScreen mainScreen], captureSel);
 }
 
-// 取当前真实窗口坐标空间。
-// 注意：[UIScreen mainScreen].bounds 在任何方向下都返回竖屏尺寸（428x926），
-// 用它判断横屏永远是 false，window.frame 也就永远被设成竖屏尺寸 ——
-// 横屏时窗口和屏幕对不上，留下一大块黑。必须走 windowScene。
-static CGRect DI15ActiveBounds(void) {
-    if (gDI15Window) {
-        UIWindowScene *scene = gDI15Window.windowScene;
-        if (scene) return scene.coordinateSpace.bounds;
+// 是否横屏：只看设备物理方向。
+// SpringBoard 里 UIApplication.statusBarOrientation 和
+// windowScene.interfaceOrientation 实测都恒为 Portrait(1)（见诊断日志
+// 「方向 iface=1 横屏=0 active=428x926」），完全不能用来判断，
+// 所以这里是唯一可靠的信号。
+static BOOL DI15IsLandscapeNow(void) {
+    UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
+    if (dev == UIDeviceOrientationLandscapeLeft ||
+        dev == UIDeviceOrientationLandscapeRight) {
+        gDI15LastDeviceOrientation = dev;
+        return YES;
     }
-    return [UIScreen mainScreen].bounds;
+    if (dev == UIDeviceOrientationPortrait ||
+        dev == UIDeviceOrientationPortraitUpsideDown) {
+        gDI15LastDeviceOrientation = dev;
+        return NO;
+    }
+    // faceUp / faceDown / unknown：沿用上一次，避免把手机平放当成竖屏
+    return (gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeLeft ||
+            gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeRight);
 }
 
-// 当前界面方向。SpringBoard 里 statusBarOrientation 常是 Unknown，
-// 优先用 windowScene 的 interfaceOrientation。
-static UIInterfaceOrientation DI15ActiveOrientation(void) {
-    if (gDI15Window) {
-        UIWindowScene *scene = gDI15Window.windowScene;
-        if (scene) {
-            UIInterfaceOrientation o = scene.interfaceOrientation;
-            if (o != UIInterfaceOrientationUnknown) return o;
-        }
+// 当前该用的窗口尺寸。
+// UIScreen.bounds 永远返回竖屏 428x926，所以按物理方向自己换宽高，
+// 不依赖任何系统「界面方向」值 —— 那些在 SpringBoard 里都是错的。
+static CGRect DI15ActiveBounds(void) {
+    CGRect base = [UIScreen mainScreen].bounds;
+    CGFloat w = base.size.width;
+    CGFloat h = base.size.height;
+    if (DI15IsLandscapeNow()) {
+        return CGRectMake(0, 0, MAX(w, h), MIN(w, h));
     }
-    UIInterfaceOrientation o = [UIApplication sharedApplication].statusBarOrientation;
-    if (o != UIInterfaceOrientationUnknown) return o;
-
-    // 最后退路：看坐标空间长宽比
-    CGRect b = DI15ActiveBounds();
-    if (b.size.width > b.size.height) return UIInterfaceOrientationLandscapeRight;
-    return UIInterfaceOrientationPortrait;
+    return CGRectMake(0, 0, MIN(w, h), MAX(w, h));
 }
 
 static void DI15HandleOrientationChange(void);
@@ -1344,25 +1366,23 @@ static void DI15InstallScreenshotHooks(void) {
 static void DI15HandleOrientationChange(void) {
     if (!gDI15Window) return;
 
-    UIInterfaceOrientation iface = DI15ActiveOrientation();
-    BOOL landscape = (iface == UIInterfaceOrientationLandscapeLeft ||
-                      iface == UIInterfaceOrientationLandscapeRight);
+    BOOL landscape = DI15IsLandscapeNow();
+    UIDeviceOrientation dev = gDI15LastDeviceOrientation;
     // LandscapeLeft = 设备向左转，刘海在左侧
-    gDI15NotchOnLeft = (iface == UIInterfaceOrientationLandscapeLeft);
+    gDI15NotchOnLeft = (dev == UIDeviceOrientationLandscapeLeft);
     gDI15IsLandscape = landscape;
 
-    // 用窗口坐标空间同步尺寸，横屏才是 926x428，不是屏幕的 428x926
     CGRect active = DI15ActiveBounds();
     if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
-        gDI15Window.frame = CGRectMake(0, 0, active.size.width, active.size.height);
+        gDI15Window.frame = active;
+        DI15Log(@"窗口尺寸校正 -> %.0fx%.0f", active.size.width, active.size.height);
     }
 
-    DI15Log(@"方向 iface=%ld 横屏=%d 刘海在%@ active=%.0fx%.0f window=%.0fx%.0f screen=%.0fx%.0f",
-            (long)iface, (int)landscape,
+    DI15Log(@"方向 dev=%ld 横屏=%d 刘海在%@ active=%.0fx%.0f window=%.0fx%.0f",
+            (long)dev, (int)landscape,
             gDI15NotchOnLeft ? @"左" : @"右",
             active.size.width, active.size.height,
-            gDI15Window.bounds.size.width, gDI15Window.bounds.size.height,
-            [UIScreen mainScreen].bounds.size.width, [UIScreen mainScreen].bounds.size.height);
+            gDI15Window.bounds.size.width, gDI15Window.bounds.size.height);
 
     DI15ApplyVisibility();
     DI15Relayout(NO);
@@ -1423,7 +1443,7 @@ static void DI15SetupUI(void) {
     gDI15DidSetup = YES;
     gDI15LastEnabled = 1;
 
-    // 建立后立刻按真实坐标空间校正一次
+    // 建立后立刻按真实方向校正一次
     DI15HandleOrientationChange();
 
     DI15Log(@"window 建立 scene=%@ capsule=%@",
@@ -1487,7 +1507,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.4 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.6.5 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
