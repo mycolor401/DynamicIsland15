@@ -1,232 +1,148 @@
 # DynamicIsland15
 
-iOS 15 上的灵动岛模拟插件，SpringBoard 独立窗口实现，不依赖任何 Android/越狱框架的 UI 轮子。
+在 iOS 15 上模拟灵动岛的 SpringBoard 插件。开发测试环境：iPhone 13 Pro Max / iOS 15.5 / rootHide + Dopamine。
 
-在 iPhone 13 Pro Max / iOS 15.5 / roothide + Dopamine 上开发并实测。
+## 版本与下载
 
----
+- **当前迭代版：0.7.2** — [latest Release](https://github.com/mycolor401/DynamicIsland15/releases/tag/latest)。加入转回竖屏后延迟 0.85 秒恢复显示的尝试；**横屏返回桌面残影尚未完成真机验证，不能当作已修复**。
+- **独立恢复版：0.6.7** — [0.6.7 恢复版 Release](https://github.com/mycolor401/DynamicIsland15/releases/tag/restore-0.6.7)。首次构建完成后提供 rootless 与 roothide 两种包。恢复构建固定使用原始提交 `5b765629524665d985426798c4b67c2796b8190e`，不混入 0.7.x 代码、不覆盖 main 或 latest。
+- [0.6.7 原始源码](https://github.com/mycolor401/DynamicIsland15/tree/5b765629524665d985426798c4b67c2796b8190e)。恢复包是重新编译的产物，不保证与当年的二进制逐字节相同。
 
-## 安装
+**0.6.7 不是横屏修复版。** 该版本使用 scene 绑定与设备方向检测，已反馈横屏隐藏不生效、返回桌面时出现旋转残影。保留它是为了回退对比。
 
-**依赖**：`mobilesubstrate`（或 ellekit）、`preferenceloader`
+## 安装与回退
 
-**方式一：Sileo / Filza 装 deb**
+依赖：`mobilesubstrate`（越狱环境对应的注入实现）与 `preferenceloader`。
 
-```
+在 Sileo / Filza 中安装适合环境的 deb：
+
+```text
+rootHide:
 com.jdev.dynamicisland15_<版本>-roothide_iphoneos-arm64e.deb
+
+rootless:
+com.jdev.dynamicisland15_<版本>_iphoneos-arm64.deb
 ```
 
-Release 页（tag `latest`）下载：
+安装更新不会让已运行的 SpringBoard 自动换用新 dylib。保存当前工作后，通过包管理器提供的方式重启 SpringBoard，再等待约 30 秒，让延迟挂载的 hook 就绪。仅等待 30 秒不能替代重启。
 
-```
-https://github.com/mycolor401/DynamicIsland15/releases/download/latest/com.jdev.dynamicisland15_0.5.6-roothide_iphoneos-arm64e.deb
-```
+回退 0.6.7：下载独立恢复 Release 内的匹配包，使用包管理器的降级/安装本地包功能。若提示新版本已安装，选择明确的降级操作；不要直接删除插件文件或修改 dpkg 数据库。设置通常会保留，恢复默认按钮会重置插件配置；没有必要为回退先清空配置。
 
-装完重启 SpringBoard（或等 30 秒让所有 hook 挂完）。
+## 交互
 
-**卸载**：Sileo 搜 `DynamicIsland15` 卸载。安全模式下插件不加载，进 Sileo 卸即可。
-
----
-
-## 装了会看到什么
-
-屏幕顶部刘海位置出现一条黑色胶囊，刚好包住刘海。
-
-| 操作 | 效果 |
+| 操作 | 行为 |
 |---|---|
-| 单击胶囊 | 展开成卡片（时间 / 正在播放的歌 / 最新通知） |
-| 再次单击 | 收起 |
-| 长按胶囊 | 进入校准模式：单击宽度 +3，双击高度 +2，再长按保存 |
-| 有通知进来 | 原生横幅被收走，岛上展开显示标题 + 内容 + App 图标，5 秒后自动收起 |
-| 展开有媒体时 | 右侧三个按钮：上一首 / 播放暂停 / 下一首 |
+| 无通知目标时单击胶囊 | 展开或收起卡片 |
+| 点击通知卡片 | 尝试打开来源 App；不是执行原始通知的默认操作，不能保证进入具体聊天/消息页面 |
+| 上滑展开卡片（0.6.7 起） | 收起为胶囊；下一条通知会重新展开 |
+| 连续通知（0.6.7 起） | 已展开时更新内容与停留计时，不重复完整展开动画 |
+| 媒体卡片按钮 | 上一首 / 播放暂停 / 下一首 |
+| 长按胶囊 | 校准模式：单击加宽、双击增高、再次长按保存 |
 
----
+上滑只隐藏展开卡片，不删除系统通知，也不把插件永久关闭。当前单卡实现会被后来的通知替换，没有队列或堆叠翻页。
 
-## 设置项
+## 设置
 
-设置 → 灵动岛。
+设置 → 灵动岛。数值项点击整行弹窗输入；保存后约 1 秒更新。开关由插件轮询读取。安装后设置页若未更新，退出并重新打开设置 App。
 
-所有数值项 **点那一行直接弹窗输入**，保存后约 1 秒生效，不用重启桌面。
+| 项目 | 键名 | 默认值 | 说明 |
+|---|---|---|---|
+| 启用灵动岛 | `enabled` | 开 | 关闭插件窗口；启动时关闭后可能需要重启 SpringBoard 才能重新建立 UI |
+| 宽度 | `islandWidth` | 160 pt | 运行时限制 120–320 |
+| 高度 | `islandHeight` | 36.5 pt | 运行时限制 28–72 |
+| 顶部偏移 | `islandTop` | -3 pt | 负数向屏幕顶部移动 |
+| 展开位置 | `islandExpandedTop` | 20 pt | 展开卡片的顶部位置 |
+| 通知接管 | `notifyEnabled` | 开 | 隐藏原生横幅视图，在岛上显示通知 |
+| 停留时长 | `notificationDuration` | 5 秒 | 运行时限制 1–30 秒 |
+| 毛玻璃背景 | `useBlurBackground` | 关 | 开启使用 UIVisualEffectView；关闭纯黑；当前实现也影响收起背景 |
+| 横屏不生效 | `hideInLandscape` | 开 | 目标行为为横屏隐藏、回竖屏恢复；**检测与残影仍有已知问题** |
+| 录屏隐藏 | `hideWhenCaptured` | 开 | 每秒检查屏幕捕获状态 |
+| 截图隐藏 | `hideWhenScreenshot` | 开 | hook 截图入口；依赖系统实现 |
 
-| 项 | 键名 | 默认 | 范围 | 说明 |
-|---|---|---|---|---|
-| 启用灵动岛 | `enabled` | 开 | — | 关掉立即消失 |
-| 宽度（pt） | `islandWidth` | 160 | 120–320 | 刚好包住 13PM 刘海，比刘海窄会整条被遮住 |
-| 高度（pt） | `islandHeight` | 36.5 | 28–72 | 底部露出量，36.5 约露出 3pt |
-| 顶部偏移（pt） | `islandTop` | -3 | -20–12 | 负值往上出屏，视觉上从顶部“长”出来 |
-| 展开卡片位置 | `islandExpandedTop` | 20 | -20–160 | 点开后卡片从哪开始往下铺 |
-| 通知走灵动岛 | `notifyEnabled` | 开 | — | 关掉恢复系统原生横幅 |
-| 停留时长（秒） | `notificationDuration` | 5 | 1–30 | 通知在岛上停留多久 |
-| 录屏时隐藏岛 | `hideWhenCaptured` | 开 | — | `UIScreen isCaptured` |
-| 截图时隐藏岛 | `hideWhenScreenshot` | 开 | — | hook 截图方法，拍完自动恢复 |
-
-命令行等价操作：
+13 Pro Max 的历史实测尺寸为宽 160、高约 36.5、top 约 -3；展开位置可以按需要调整，曾使用约 39.9。它们是可调配置，不代表所有设备都适用。
 
 ```sh
+defaults read com.jdev.dynamicisland15
 defaults write com.jdev.dynamicisland15 islandWidth -float 160
-defaults write com.jdev.dynamicisland15 hideWhenScreenshot -bool NO
 ```
 
-> roothide 下 Settings 会缓存 prefs bundle，装完如果还是旧页面：杀掉「设置」重开，或重启 SpringBoard。
-
----
-
-## 日志与排错
+## 日志与验证
 
 ```sh
 defaults read com.jdev.dynamicisland15.diag log | tail -40
 defaults read com.jdev.dynamicisland15.diag last
 ```
 
-启动正常时应该看到：
+0.6.7 起单独记录最近方向结果；0.6.8 起增加方向历史：
 
-```
-========== DynamicIsland15 x.x.x 载入 ==========
-MediaRemote dlopen 失败: ...        ← 只有拿不到媒体时才出现，不影响岛
-gGI15 setup screen=428x926 宽=160 高=36.5 top=-3.0
-window 建立 scene=SBWindowScene capsule={{134, -3.0}, {160, 36.5}}
-setup 完成
-isCaptured 接口 可用
-通知 hook 已挂载
-扫描 NNNN 个类找截图入口
-挂 xxx yyy
-截图 hook 完成，共 N 个
+```sh
+defaults read com.jdev.dynamicisland15.diag lastOrientation
+defaults read com.jdev.dynamicisland15.diag orientationHistory
 ```
 
-截图时应该额外出现：
+日志只保留有限行数，连续消息会冲掉启动记录。`orientationHistory` 在 0.6.7 中不存在，不要把缺少该键当作安装失败。检查启动版本、已安装版本与用户实际看到的画面；`hidden=1` 只能证明代码设置过隐藏，不能证明合成残影已消失。
 
-```
-截图入口触发(无参/block) zzz
-截图：隐藏岛
-```
+日志可能包含通知标题、正文与 bundle ID，分享前应遮盖敏感消息。
 
----
+## 已知问题与能力边界
 
-## 已知限制
+1. **横屏返回桌面仍存在大块黑影/旋转残影反馈。** 多版尝试包括窗口尺寸校正、scene 绑定/回退、物理方向/加速度检测、隐藏时零尺寸与延迟恢复，尚未形成确认稳定的解决方案。
+2. 加速度判断的是手机物理姿态，不等于前台 App 的界面方向。方向锁、平放、强制横屏视频、横持返回竖屏桌面等场景不能简单等同；历史日志不足以证明系统缩放了加速度数据。
+3. 通知接管依赖私有类与方法；曾出现通知中心透明、原生横幅残影及点击死角，不能保证所有通知/插件组合无冲突。
+4. 通知点击当前仅尝试打开 App，不保证深链、具体消息跳转或系统通知已读语义。
+5. iOS 15 无 ActivityKit / Live Activity，不能接入外卖、球赛等 Live Activity 数据。
+6. 刘海是物理遮挡，不能在实体黑块内部显示内容。这里只能模拟胶囊及展开卡片。
+7. 截图隐藏依赖系统截图入口，录屏检测有轮询延迟；没有可靠的全系统截屏隐私保证。
+8. 无多卡堆叠、无触觉反馈。与 iOS 原生灵动岛的通知语义不同。
 
-1. **刘海宽度是物理上限**。13PM 的刘海是连续实体黑块（约 160pt 宽），岛的宽度被它锁死，只能“包住刘海”，不可能像真机那样在挖孔之间显示内容。
-2. **没有 Live Activity**。ActivityKit 是 iOS 16.1+ 的框架，15.5 上不存在，所以外卖进度、球赛比分、导航这类真灵动岛内容拿不到；能读的只有 MediaRemote（正在播放）和通知。
-3. **通知行为与真机相反**。真机灵动岛不接管普通通知（还是横幅），我们是把横幅收进岛里。视觉像，语义不同：原生横幅被隐藏后要看历史还得下拉通知中心。
-4. **单卡**。真机长按可展开多张活动卡片并切换，这里长按是校准模式，只有一张卡。
-5. **无触觉反馈**。
-6. **截图隐藏依赖 hook**。系统不对普通截图发任何通知，只能 hook 截图方法并在抓帧前把窗口隐藏 60ms。如果某天系统改了截图实现，这一项会失效（日志里会没有“截图入口触发”）。
+## 实现与构建
 
----
+目标进程：`com.apple.springboard`。UIKit 独立窗口与胶囊视图，重写 hitTest 实现区域外穿透；后期版本窗口层级为 `UIWindowLevelAlert + 10`。通知 hook 目标为 `NCNotificationShortLookViewController -viewWillAppear:` / `-viewWillDisappear:`，在启动约 25 秒后校验方法签名再挂载。
 
-## 技术实现
+启动约 3 秒建立 UI、20 秒兜底、25 秒挂通知 hook、30 秒挂截图 hook。媒体通过动态加载 MediaRemote 获取；设置页使用 PSButtonCell 弹窗输入与 CFPreferences 保存。截图入口通过 runtime 扫描挂载。
 
-### 窗口
+手机不要求安装 Theos；GitHub Actions 在 macOS runner 编译：
 
-SpringBoard 里自建 `UIWindow`，`windowLevel = UIWindowLevelStatusBar + 1`，全屏透明，重写 `hitTest` 只让胶囊区域吃事件：
-
-```objc
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (self.hidden || self.alpha < 0.01 || !self.capsule) return nil;
-    CGPoint local = [self.capsule convertPoint:point fromView:self];
-    if (CGRectContainsPoint(self.capsule.bounds, local)) {
-        return [self.capsule hitTest:local withEvent:event];
-    }
-    return nil;
-}
+```sh
+make package FINALPACKAGE=1 \
+  THEOS="$HOME/theos" \
+  THEOS_PACKAGE_SCHEME=rootless \
+  ARCHS="arm64 arm64e" \
+  TARGET="iphone:clang:${SDKVER}:15.0"
 ```
 
-### 启动时序
+rootless 包解开后去除布局中的 `/var/jb` 前缀，将 Architecture 改为 `iphoneos-arm64e`、Version 增加 `-roothide` 后重新打包。此流程沿用项目原有 CI，不等于对所有 rootHide 版本的通用兼容保证。
 
-```
-constructor  → 只登记，不做任何 UI
-  +3s   → 建窗口（主队列）
-  +20s  → 兜底重建（若第一次失败）
-  +25s  → 挂通知 hook
-  +30s  → 挂截图 hook
-```
+- `.github/workflows/build.yml`：main 迭代构建，发布 latest；日志发布 debug。latest 内旧资产可能被清理。
+- `.github/workflows/restore-067.yml`：固定原始 0.6.7 提交，独立发布 `restore-0.6.7`；不清理 latest，不受 latest 资产清理影响。
+- 恢复工作流严格检查编译结果；历史主工作流包含 continue-on-error，不能仅凭绿色 workflow 判断编译成功，应检查日志与包。
 
-全链路 `dispatch_once`，重复调用安全。
+## 版本记录
 
-### 通知接管
-
-只 hook 一个方法，挂之前校验：
-
-```objc
-Class cls = objc_getClass("NCNotificationShortLookViewController");
-const char *enc = method_getTypeEncoding(class_getInstanceMethod(cls, @selector(viewWillAppear:)));
-// 只接受 v20@0:8B16 / v20@0:8c16
-```
-
-签名不符就跳过并写日志，不硬挂。命中后隐藏该 VC 自己的视图（不碰 SpringBoard 的 banner 容器），把 title/message/App 图标搬到岛上。
-
-App 图标走 UIKit 私有接口：
-
-```objc
-_applicationIconImageForBundleIdentifier:format:scale:  →  (bundleID, 2, 3.0)
-```
-
-### 截图隐藏
-
-iOS 15 上没有 `SBScreenShotter`；`SBScreenshotManager` 虽然有 `saveScreenshots` / `saveScreenshotsWithCompletion:`，但实际截图根本不调它们（挂上了但一条都不触发）。
-
-正确做法是全局扫描：
-
-```objc
-Class *classes = objc_copyClassList(&count);
-// 类名含 Screen / Shot，方法名含 screenshot
-// 只挂两种安全签名：v16@0:8（无参 void）、v24@0:8@?16（单 block）
-```
-
-命中后 `hidden = YES` + `CATransaction flush`，**等 60ms** 再调原方法抓帧，1.5 秒后恢复。
-
-### 设置页
-
-`PSTextFieldCell` 在 iOS 15 的 Preferences 里读不出 `real` 类型值（显示空白、点不动），所以根 plist 的声明式配置全部废弃，改成代码构建 specifier：
-
-```objc
-spec.buttonAction = @selector(editNumber:);
-// 点行 → UIAlertController 输入 → 写 CFPreferences → reloadSpecifiers
-```
-
-SpringBoard 侧每秒 `CFPreferencesAppSynchronize` 读一次，值变了才重排，不用 IPC。
-
----
-
-## 构建
-
-无本地构建链，全部走 GitHub Actions（`.github/workflows/build.yml`）：
-
-1. macos-latest 装 Theos + iPhoneOS SDK
-2. python 现场生成设置页图标（29/58/87）
-3. `make package THEOS_PACKAGE_SCHEME=rootless`
-4. `dpkg-deb -R` 拆包 → 去 `/var/jb` 前缀 → 改 `Architecture: iphoneos-arm64e` → 重打包成 roothide 布局
-5. 发布到 tag `latest`，旧版本资产自动清理
-
-构建失败时 build.log 的 head/tail 会进 tag `debug` 的 Release。
-
----
-
-## 文件
-
-```
-Makefile                    THEOS 指向、SUBPROJECTS = prefs
-control                     包信息（Depends: mobilesubstrate, preferenceloader）
-Tweak.x                     全部逻辑（窗口 / 胶囊 / 媒体 / 通知 hook / 截图 hook）
-DynamicIsland15.plist       Filter: com.apple.springboard
-prefs/Makefile              设置 bundle
-prefs/DI15RootListController.m  设置页（代码构建 specifier）
-prefs/entry.plist           PreferenceLoader 入口
-.github/workflows/build.yml CI
-```
-
----
-
-## 版本
-
-- `0.5.6` 截图/录屏隐藏拆成两个独立开关
-- `0.5.5` 截图隐藏改为全局扫描截图方法（修复 0.5.4 挂了但不触发）
-- `0.5.4` 尝试 hook `SBScreenshotManager`
-- `0.5.3` 首次尝试截图隐藏
-- `0.5.2` 设置页改代码构建，点行弹窗输入
-- `0.5.1` 设置项改 PSTextFieldCell（后发现 iOS 15 读不出 real）
-- `0.5.0` 媒体控制三键、录屏隐藏、动画调硬（0.30s / damping 0.85）
-- `0.4.1` 设置项加标题、展开卡片位置可调、恢复默认按钮
-- `0.4.0` 动画重做（内容延迟淡入、先淡出再回缩）
-- `0.3.0` 设置面板接入、prefs 秒级热更新、通知带 App 图标
-- `0.2.0` 尺寸参数化 + 长按校准 + 通知接管 + 方向自适应
-- `0.1.0` 首个可装版本：纯 UIKit 窗口 + 静态胶囊
+| 版本 | 改动与状态 |
+|---|---|
+| 0.7.2 | 尝试转回竖屏后延迟 0.85 秒恢复，待真机验证 |
+| 0.7.1 | 隐藏时将窗口设为 CGRectZero；用户仍反馈旋转残影 |
+| 0.7.0 | 加速度方向判断改相对比较；已记录横屏检测及 hidden=1，但残影仍在 |
+| 0.6.9 | 引入 CoreMotion 加速度检测；绝对阈值未触发 |
+| 0.6.8 | 回退显式 scene 绑定，固定窗口尺寸，增加方向历史；仍反馈黑块 |
+| 0.6.7 | 上滑收起、连续通知不重复完整展开；开启设备方向通知、尝试 scene 绑定；单独保留恢复版，横屏有问题 |
+| 0.6.6 | 提升窗口层级、调整系统横幅容器交互；用户确认通知可点击 |
+| 0.6.5 | 尝试物理方向检测及横幅残影压制 |
+| 0.6.4 | 尝试 scene 坐标方向及祖先视图交互修正，横屏未解决 |
+| 0.6.3 | 背景选择开关、整块点击与旋转校正尝试 |
+| 0.6.1 | 横屏隐藏开关与打开来源 App；runtime 调用修链接失败 |
+| 0.5.13 | 展开毛玻璃背景 |
+| 0.5.12 | 排除通知中心/锁屏场景，尝试修通知透明 |
+| 0.5.11 | 通知展示期间冻结媒体刷新，避免被顶成时间 |
+| 0.5.10 | 修 block 变量赋值编译错误 |
+| 0.5.8 | 点击延迟与后台偏好轮询优化尝试 |
+| 0.5.7 | 展开卡片布局、时间重叠与占位封面调整 |
+| 0.5.6 | 截图与录屏隐藏独立开关 |
+| 0.5.5 | 截图入口改 runtime 扫描 |
+| 0.5.2 | 设置页改代码构建与弹窗输入 |
+| 0.5.0 | 媒体控制按钮及动画调整 |
+| 0.4.0–0.4.1 | 尺寸与展开位置可调、设置项补充 |
+| 0.3.0 | 设置面板、偏好轮询、App 图标 |
+| 0.2.0 | 参数化、校准、通知接管 |
+| 0.1.0 | 首个 UIKit 胶囊版本 |

@@ -1,0 +1,75 @@
+name: Restore 0.6.7
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/restore-067.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: restore-067
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout original 0.6.7 sources
+        uses: actions/checkout@v4
+        with:
+          ref: 5b765629524665d985426798c4b67c2796b8190e
+
+      - name: Install build tools
+        run: |
+          brew install dpkg ldid
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth 1 https://github.com/theos/sdks.git /tmp/restore-sdks
+          mkdir -p "$HOME/theos/sdks"
+          cp -R /tmp/restore-sdks/iPhoneOS*.sdk "$HOME/theos/sdks/"
+
+      - name: Build original 0.6.7
+        run: |
+          set -euo pipefail
+          test "$(awk '/^Version:/ {print $2}' control)" = "0.6.7"
+          SDKVER=""
+          for v in 16.5 16.4 15.6 15.5 14.5 13.7; do
+            if [ -d "$HOME/theos/sdks/iPhoneOS$v.sdk" ]; then SDKVER="$v"; break; fi
+          done
+          test -n "$SDKVER"
+          make package FINALPACKAGE=1 THEOS="$HOME/theos" THEOS_PACKAGE_SCHEME=rootless ARCHS="arm64 arm64e" TARGET="iphone:clang:${SDKVER}:15.0" 2>&1 | tee restore-build.log
+
+      - name: Convert rootless package to roothide layout
+        run: |
+          set -euo pipefail
+          RL=$(find packages -name '*0.6.7_iphoneos-arm64.deb' | head -1)
+          test -n "$RL"
+          dpkg-deb -R "$RL" /tmp/restore-rl
+          mkdir -p /tmp/restore-rh
+          cp -R /tmp/restore-rl/DEBIAN /tmp/restore-rh/
+          cp -R /tmp/restore-rl/var/jb/. /tmp/restore-rh/
+          sed -i '' 's/^Architecture: .*/Architecture: iphoneos-arm64e/' /tmp/restore-rh/DEBIAN/control
+          sed -i '' 's/^Version: .*/Version: 0.6.7-roothide/' /tmp/restore-rh/DEBIAN/control
+          dpkg-deb -b /tmp/restore-rh packages/com.jdev.dynamicisland15_0.6.7-roothide_iphoneos-arm64e.deb
+          dpkg-deb -f packages/com.jdev.dynamicisland15_0.6.7-roothide_iphoneos-arm64e.deb Package Version Architecture
+
+      - name: Publish separate recovery release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG=restore-0.6.7
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target 5b765629524665d985426798c4b67c2796b8190e --title '0.6.7 恢复版' --notes '从原始 0.6.7 提交重新构建，未混入 0.7.x 改动。保留上滑收起、连续通知更新、背景开关与通知点击。横屏隐藏及旋转残影存在已知问题；本版本仅供回退对比，不代表横屏问题已解决。独立 Release，不覆盖 latest。' --latest=false
+          fi
+          gh release upload "$TAG" packages/*.deb --clobber
+
+      - name: Preserve build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: restore-067-log
+          path: restore-build.log
+          if-no-files-found: ignore
