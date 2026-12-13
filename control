@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.6.6
+Version: 0.6.7
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。窗口层级提到系统横幅之上（修残影与点击死角）、横屏改用设备物理方向、宽高按方向交换。
+Description: iOS 15 灵动岛。修横屏（开设备方向通知 + window 绑定 windowScene）、通知连续到达不再抖动、支持上滑收起横幅。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
