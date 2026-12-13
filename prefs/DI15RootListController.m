@@ -63,9 +63,10 @@ static void DI15WriteBool(NSString *key, BOOL value) {
     return spec;
 }
 
+// 一行一个参数，label 里直接带上当前值，点一下弹窗输入
 - (PSSpecifier *)numberSpecifier:(NSString *)title key:(NSString *)key def:(double)def {
     double current = DI15ReadNumber(key, def);
-    NSString *label = [NSString stringWithFormat:@"%@\u3000%.1f", title, current];
+    NSString *label = [NSString stringWithFormat:@"%@　%.1f", title, current];
 
     PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:label
                                                        target:self
@@ -99,12 +100,16 @@ static void DI15WriteBool(NSString *key, BOOL value) {
     [specs addObject:[self switchSpecifier:@"通知走灵动岛" key:@"notifyEnabled" def:YES]];
     [specs addObject:[self numberSpecifier:@"停留时长（秒）" key:@"notificationDuration" def:5.0]];
 
+    [specs addObject:[self groupSpecifier:@"外观"
+                                   footer:@"关：整条横幅纯黑，和刘海连成一体，最贴近真机效果。\n开：展开卡片用毛玻璃，收起时半透明能看到壁纸。"]];
+    [specs addObject:[self switchSpecifier:@"毛玻璃背景" key:@"useBlurBackground" def:NO]];
+
     [specs addObject:[self groupSpecifier:@"横屏"
-                                   footer:@"横屏时灵动岛会自动移到刘海那一侧并垂直居中。\n开启「横屏不生效」后，横屏时整个岛直接隐藏，转回竖屏再出现。"]];
+                                   footer:@"横屏时灵动岛会自动移到刘海那一侧并垂直居中。\n开启「横屏不生效」后，横屏时整个岛直接隐藏，回到竖屏再出现。"]];
     [specs addObject:[self switchSpecifier:@"横屏不生效" key:@"hideInLandscape" def:YES]];
 
     [specs addObject:[self groupSpecifier:@"录屏 / 截图"
-                                   footer:@"录屏时自动隐藏：系统录屏开始/结束时自动隐藏/恢复。\n截图时自动隐藏：按下截图键的瞬间先收起岛，拍完自动恢复（截图里看不到岛）。"]];
+                                   footer:@"录屏时自动隐藏：系统录屏开始/结束自动隐藏/恢复。\n截图时自动隐藏：按下截图键的瞬间先收起岛，拍完自动恢复。"]];
     [specs addObject:[self switchSpecifier:@"录屏时隐藏岛" key:@"hideWhenCaptured" def:YES]];
     [specs addObject:[self switchSpecifier:@"截图时隐藏岛" key:@"hideWhenScreenshot" def:YES]];
 
@@ -176,6 +181,7 @@ static void DI15WriteBool(NSString *key, BOOL value) {
     DI15WriteBool(@"hideWhenCaptured", YES);
     DI15WriteBool(@"hideWhenScreenshot", YES);
     DI15WriteBool(@"hideInLandscape", YES);
+    DI15WriteBool(@"useBlurBackground", NO);
     [self reloadSpecifiers];
 }
 
