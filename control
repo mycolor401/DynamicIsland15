@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.7.1
+Version: 0.7.2
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。横屏隐藏时把窗口移出屏幕（CGRectZero）消除高 windowLevel 透明层残留黑块。
+Description: iOS 15 灵动岛。转回竖屏后延迟 0.85s 再显示岛，等桌面旋转动画结束，消除灵动岛跟着横过来和四周残影。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks
