@@ -1,9 +1,10 @@
 // ============================================================
-// DynamicIsland15 0.6.6
+// DynamicIsland15 0.6.7
 // 目标进程 : SpringBoard (com.apple.springboard)
-// hook     : 仅一处 —— NCNotificationShortLookViewController 的
+// hook     : NCNotificationShortLookViewController 的
 //            viewWillAppear: / viewWillDisappear:（通知横幅接管）
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
+//            defaults read com.jdev.dynamicisland15.diag lastOrientation
 // ============================================================
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -116,6 +117,10 @@ static BOOL gDI15UseBlur = NO;
 static NSTimeInterval gDI15NotificationBundleUntil = 0;
 static UIDeviceOrientation gDI15LastDeviceOrientation = UIDeviceOrientationPortrait;
 
+// 是否用 initWithWindowScene: 创建。绑了 scene 的话旋转由系统接管，
+// 我们绝对不能再手动改 frame，否则会和系统打架（横屏残影/变形的根源）。
+static BOOL gDI15SceneBound = NO;
+
 static void DI15LoadGeometryPrefs(void) {
     gDI15IslandWidth  = DI15PrefFloat(@"islandWidth", 160.0);
     gDI15IslandHeight = DI15PrefFloat(@"islandHeight", 36.5);
@@ -217,6 +222,7 @@ static void DI15OpenBundleID(NSString *bundleID);
 - (void)handleTapGesture:(UITapGestureRecognizer *)gesture;
 - (void)handleDoubleTapGesture:(UITapGestureRecognizer *)gesture;
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture;
+- (void)handleSwipeUp:(UISwipeGestureRecognizer *)gesture;
 - (void)applyCalibrationLabel;
 - (void)applyBackgroundForExpanded:(BOOL)expanded animated:(BOOL)animated;
 - (CGRect)collapsedFrameForBounds:(CGRect)bounds;
@@ -274,6 +280,12 @@ static void DI15OpenBundleID(NSString *bundleID);
                                                                                             action:@selector(handleLongPress:)];
         press.minimumPressDuration = 0.8;
         [self addGestureRecognizer:press];
+
+        // 上滑收起横幅；来新通知会自动重新展开
+        UISwipeGestureRecognizer *swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self
+                                                                                     action:@selector(handleSwipeUp:)];
+        swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
+        [self addGestureRecognizer:swipeUp];
 
         _artworkWrap = [[UIView alloc] initWithFrame:CGRectZero];
         _artworkWrap.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
@@ -479,6 +491,14 @@ static void DI15OpenBundleID(NSString *bundleID);
     else [self collapseAnimated];
 }
 
+- (void)handleSwipeUp:(UISwipeGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateRecognized) return;
+    if (_calibrating) return;
+    if (self.state != DI15StateExpanded) return;
+    DI15Log(@"上滑收起横幅");
+    [self collapseAnimated];
+}
+
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
 
@@ -632,7 +652,26 @@ static void DI15OpenBundleID(NSString *bundleID);
 
 - (void)showExpandedWithAutoCollapse:(NSTimeInterval)delay {
     if (_calibrating) return;
-    [self expandAnimated];
+
+    if (self.state == DI15StateExpanded) {
+        // 已经展开：只把内容淡回来 + 重排，不重做「先淡出再撑开」，
+        // 否则连续来通知时会一跳一跳的。
+        [_collapseTimer invalidate];
+        _collapseTimer = nil;
+        [UIView animateWithDuration:0.16
+                              delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut |
+                                     UIViewAnimationOptionBeginFromCurrentState |
+                                     UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            [self setContentAlpha:1.0];
+        } completion:nil];
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    } else {
+        [self expandAnimated];
+    }
+
     __weak DI15CapsuleView *weakSelf = self;
     _collapseTimer = [NSTimer scheduledTimerWithTimeInterval:delay
                                                      repeats:NO
@@ -972,7 +1011,6 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
             container.userInteractionEnabled = NO;
         }
 
-        // 系统有时在 viewDidAppear 之后自己又把横幅显示出来
         UIViewController *target = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
@@ -997,7 +1035,6 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
     %orig;
     @try {
         // 不恢复 visible，否则横幅收起瞬间原生横幅会闪出来（残影）。
-        // 只把容器交互还回去，避免影响系统后续复用这个容器。
         UIView *container = self.view.superview;
         if (container) {
             container.userInteractionEnabled = YES;
@@ -1131,8 +1168,8 @@ static BOOL DI15IsScreenCaptured(void) {
 }
 
 // 是否横屏：只看设备物理方向。
-// SpringBoard 里 statusBarOrientation 与 windowScene.interfaceOrientation
-// 实测恒为 Portrait（诊断日志「方向 iface=1 横屏=0」），不可用。
+// 前提是 DI15Bootstrap 里调过 beginGeneratingDeviceOrientationNotifications，
+// 否则 orientation 永远返回初始值，横屏判断恒为 false。
 static BOOL DI15IsLandscapeNow(void) {
     UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
     if (dev == UIDeviceOrientationLandscapeLeft ||
@@ -1145,7 +1182,6 @@ static BOOL DI15IsLandscapeNow(void) {
         gDI15LastDeviceOrientation = dev;
         return NO;
     }
-    // faceUp / faceDown / unknown：沿用上一次
     return (gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeLeft ||
             gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeRight);
 }
@@ -1165,11 +1201,11 @@ static void DI15HandleOrientationChange(void);
 
 static void DI15SyncOrientationIfNeeded(void) {
     if (!gDI15Window) return;
-    CGRect active = DI15ActiveBounds();
-    BOOL landscape = (active.size.width > active.size.height);
-    if (landscape == gDI15IsLandscape &&
-        CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
-        return;
+    BOOL landscape = DI15IsLandscapeNow();
+    if (landscape == gDI15IsLandscape) {
+        if (gDI15SceneBound) return;   // 系统管 frame，方向没变就不用动
+        CGRect active = DI15ActiveBounds();
+        if (CGSizeEqualToSize(gDI15Window.frame.size, active.size)) return;
     }
     DI15HandleOrientationChange();
 }
@@ -1313,16 +1349,31 @@ static void DI15HandleOrientationChange(void) {
     gDI15IsLandscape = landscape;
 
     CGRect active = DI15ActiveBounds();
-    if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
-        gDI15Window.frame = active;
-        DI15Log(@"窗口尺寸校正 -> %.0fx%.0f", active.size.width, active.size.height);
+    if (!gDI15SceneBound) {
+        // 没绑 scene 才需要我们手动校正；绑了的话系统会自己转，
+        // 手动设 frame 反而会让胶囊在横屏时被拉变形。
+        if (!CGSizeEqualToSize(gDI15Window.frame.size, active.size)) {
+            gDI15Window.frame = active;
+            DI15Log(@"窗口尺寸校正 %.0fx%.0f -> %.0fx%.0f",
+                    gDI15Window.bounds.size.width, gDI15Window.bounds.size.height,
+                    active.size.width, active.size.height);
+        }
     }
 
-    DI15Log(@"方向 dev=%ld 横屏=%d 刘海在%@ active=%.0fx%.0f window=%.0fx%.0f",
-            (long)dev, (int)landscape,
-            gDI15NotchOnLeft ? @"左" : @"右",
-            active.size.width, active.size.height,
-            gDI15Window.bounds.size.width, gDI15Window.bounds.size.height);
+    NSString *summary = [NSString stringWithFormat:
+        @"dev=%ld 横屏=%d 刘海在%@ active=%.0fx%.0f window=%.0fx%.0f sceneBound=%d",
+        (long)dev, (int)landscape,
+        gDI15NotchOnLeft ? @"左" : @"右",
+        active.size.width, active.size.height,
+        gDI15Window.bounds.size.width, gDI15Window.bounds.size.height,
+        (int)gDI15SceneBound];
+    DI15Log(@"方向 %@", summary);
+
+    // 单独存一份，避免被通知日志冲掉
+    CFPreferencesSetAppValue(CFSTR("lastOrientation"),
+                             (__bridge CFStringRef)summary,
+                             (__bridge CFStringRef)kDI15DiagDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kDI15DiagDomain);
 
     DI15ApplyVisibility();
     DI15Relayout(NO);
@@ -1358,9 +1409,32 @@ static void DI15SetupUI(void) {
             screen.size.width, screen.size.height,
             gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
 
-    DI15Window *win = [[DI15Window alloc] initWithFrame:screen];
-    // 必须高于系统通知横幅窗口（约 UIWindowLevelAlert），否则：
-    // (1) 横幅黑底从岛后透出（残影）；(2) 点击被横幅容器吃掉。
+    // 优先用 initWithWindowScene: 创建，把旋转完全交给系统。
+    // 用 initWithFrame: 建的独立 window 在横屏时不会跟着转，
+    // 手动改 frame 又会让胶囊被拉变形（横屏残留的根源）。
+    UIWindowScene *targetScene = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            targetScene = (UIWindowScene *)scene;
+            break;
+        }
+        if (!targetScene) targetScene = (UIWindowScene *)scene;
+    }
+
+    DI15Window *win = nil;
+    if (targetScene) {
+        win = [[DI15Window alloc] initWithWindowScene:targetScene];
+        win.frame = targetScene.coordinateSpace.bounds;
+        gDI15SceneBound = YES;
+    } else {
+        win = [[DI15Window alloc] initWithFrame:screen];
+        gDI15SceneBound = NO;
+    }
+
+    // 必须高于系统通知横幅窗口（约 UIWindowLevelAlert），
+    // 否则：(1) 横幅的黑色底会从岛上后面透出来（残影）；
+    //       (2) 点击被横幅容器吃掉，只有落在我们胶囊上那一小块才有反应。
     win.windowLevel = UIWindowLevelAlert + 10;
     win.backgroundColor = [UIColor clearColor];
     win.opaque = NO;
@@ -1386,9 +1460,10 @@ static void DI15SetupUI(void) {
 
     DI15HandleOrientationChange();
 
-    DI15Log(@"window 建立 scene=%@ level=%.0f capsule=%@",
+    DI15Log(@"window 建立 scene=%@ level=%.0f bound=%d capsule=%@",
             win.windowScene ? NSStringFromClass([win.windowScene class]) : @"nil",
             win.windowLevel,
+            (int)gDI15SceneBound,
             NSStringFromCGRect(capsule.frame));
 
     __block NSInteger tick = 0;
@@ -1447,7 +1522,15 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.6 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.6.7 载入 ==========");
+
+        // 关键：不调这个，[UIDevice currentDevice].orientation 永远返回
+        // 初始值（Portrait），横屏判断恒为 false，开关自然不生效。
+        @try {
+            [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+        } @catch (__unused NSException *exception) {
+        }
+
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
