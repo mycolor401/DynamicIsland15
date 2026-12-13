@@ -1,8 +1,8 @@
 Package: com.jdev.dynamicisland15
 Name: DynamicIsland15
-Version: 0.6.8
+Version: 0.6.9
 Architecture: iphoneos-arm64
-Description: iOS 15 灵动岛。回退 windowScene 绑定（修横屏残影跟着转）、window 固定竖屏全屏、方向检测多信号+历史记录。
+Description: iOS 15 灵动岛。横屏检测改用加速度计（UIKit 方向 API 在 SpringBoard 里全部失效），横屏自动隐藏消除黑块。
 Maintainer: iOS Developer <dev@example.com>
 Author: iOS Developer <dev@example.com>
 Section: Tweaks

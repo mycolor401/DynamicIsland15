@@ -11,7 +11,7 @@ TWEAK_NAME = DynamicIsland15
 
 DynamicIsland15_FILES = Tweak.x
 DynamicIsland15_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function
-DynamicIsland15_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
+DynamicIsland15_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore CoreMotion
 
 SUBPROJECTS = prefs
 
