@@ -1,15 +1,8 @@
 // ============================================================
-// DynamicIsland15 0.6.5
+// DynamicIsland15 0.6.6
 // 目标进程 : SpringBoard (com.apple.springboard)
 // hook     : 仅一处 —— NCNotificationShortLookViewController 的
 //            viewWillAppear: / viewWillDisappear:（通知横幅接管）
-//            挂载前校验类存在 + 方法签名，签名不符直接跳过并写日志
-// 进入时机 : constructor 只登记；dispatch_after(3s, main) 建窗口；
-//            20s 兜底；通知 hook 在 25s 后单独 %init
-// 尺寸     : 运行时参数，可从命令行改，也可长按胶囊进校准模式
-//            defaults write com.jdev.dynamicisland15 islandWidth -float 200
-//            defaults write com.jdev.dynamicisland15 islandHeight -float 38
-//            defaults write com.jdev.dynamicisland15 islandTop -float -3
 // 日志     : defaults read com.jdev.dynamicisland15.diag log
 // ============================================================
 #import <UIKit/UIKit.h>
@@ -101,7 +94,7 @@ static void DI15PrefSetFloat(NSString *key, CGFloat value) {
     CFPreferencesAppSynchronize(domain);
 }
 
-#pragma mark - 尺寸配置（可运行时调整）
+#pragma mark - 尺寸配置
 
 static CGFloat gDI15IslandWidth  = 160.0;
 static CGFloat gDI15IslandHeight = 36.5;
@@ -109,23 +102,18 @@ static CGFloat gDI15IslandTop    = -3.0;
 static CGFloat gDI15ExpandedTop  = 20.0;
 static CGFloat gDI15NotificationDuration = 5.0;
 
-// 上一轮读到的值，用于每秒比对新旧、变化才重排
 static CGFloat gDI15LastWidth  = -1.0;
 static CGFloat gDI15LastHeight = -1.0;
 static CGFloat gDI15LastTop    = -999.0;
 static CGFloat gDI15LastExpandedTop = -999.0;
 static int gDI15LastEnabled = -1;
 
-// 横屏相关
-static BOOL gDI15IsLandscape = NO;      // 当前是否横屏
-static BOOL gDI15NotchOnLeft = NO;      // 横屏时刘海在哪一侧
-static BOOL gDI15HideInLandscape = YES; // 横屏不生效
-static BOOL gDI15UseBlur = NO;          // 横幅背景：NO=纯黑 YES=毛玻璃
+static BOOL gDI15IsLandscape = NO;
+static BOOL gDI15NotchOnLeft = NO;
+static BOOL gDI15HideInLandscape = YES;
+static BOOL gDI15UseBlur = NO;
 
-// 通知点按跳转的有效期：通知收起后一段时间内点胶囊仍能跳
 static NSTimeInterval gDI15NotificationBundleUntil = 0;
-
-// 上一次已知的设备物理方向。faceUp/faceDown 时沿用这个值。
 static UIDeviceOrientation gDI15LastDeviceOrientation = UIDeviceOrientationPortrait;
 
 static void DI15LoadGeometryPrefs(void) {
@@ -182,7 +170,6 @@ static void DI15LoadMediaRemote(void) {
 
 static void DI15SendMediaCommand(int command);
 
-// 2 = 播放/暂停，4 = 下一首，5 = 上一首
 static void DI15SendMediaCommand(int command) {
     if (!gDI15SendCommand) {
         DI15Log(@"媒体命令 %d 跳过：MRMediaRemoteSendCommand 不可用", command);
@@ -211,7 +198,6 @@ static void DI15OpenBundleID(NSString *bundleID);
 @property (nonatomic, assign) DI15State state;
 @property (nonatomic, assign) BOOL isPlaying;
 @property (nonatomic, assign) BOOL showsMediaControls;
-// 当前显示的通知来源 bundleID，非空时点击胶囊 = 跳到对应 App
 @property (nonatomic, copy) NSString *notificationBundleID;
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle image:(UIImage *)image;
 - (void)updateClockIfIdle;
@@ -260,7 +246,6 @@ static void DI15OpenBundleID(NSString *bundleID);
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        // 收起时纯黑（要跟刘海连成一体），展开时换成毛玻璃
         self.backgroundColor = [UIColor clearColor];
         self.layer.cornerRadius = 19.0;
         self.layer.masksToBounds = YES;
@@ -277,8 +262,6 @@ static void DI15OpenBundleID(NSString *bundleID);
         _backgroundView.userInteractionEnabled = NO;
         [self addSubview:_backgroundView];
 
-        // 单击识别器常驻；双击只在校准模式里临时挂上
-        // 常驻双击会让每次单击都等 0.35 秒（等双击失败），手感明显发滞
         _singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                              action:@selector(handleTapGesture:)];
         [self addGestureRecognizer:_singleTap];
@@ -303,7 +286,6 @@ static void DI15OpenBundleID(NSString *bundleID);
         _artworkView.userInteractionEnabled = NO;
         [_artworkWrap addSubview:_artworkView];
 
-        // 拿不到封面时的占位音符，避免左侧空一块
         _placeholderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _placeholderLabel.text = @"\u266a";
         _placeholderLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
@@ -376,17 +358,9 @@ static void DI15OpenBundleID(NSString *bundleID);
     if (image) [_playButton setImage:image forState:UIControlStateNormal];
 }
 
-- (void)handlePrevButton {
-    DI15SendMediaCommand(5);
-}
-
-- (void)handlePlayButton {
-    DI15SendMediaCommand(2);
-}
-
-- (void)handleNextButton {
-    DI15SendMediaCommand(4);
-}
+- (void)handlePrevButton { DI15SendMediaCommand(5); }
+- (void)handlePlayButton { DI15SendMediaCommand(2); }
+- (void)handleNextButton { DI15SendMediaCommand(4); }
 
 - (void)setTitle:(NSString *)title subtitle:(NSString *)subtitle image:(UIImage *)image {
     _titleLabel.text = title;
@@ -395,7 +369,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     _artworkView.hidden = (image == nil);
     _placeholderLabel.hidden = (image != nil);
     _artworkWrap.hidden = (title.length == 0);
-    // 有标题就不再显示中间的时间，否则两行字会叠在一起
     _idleLabel.hidden = (title.length > 0);
     [self setNeedsLayout];
 }
@@ -436,7 +409,6 @@ static void DI15OpenBundleID(NSString *bundleID);
         _artworkView.frame = _artworkWrap.bounds;
         _placeholderLabel.frame = _artworkWrap.bounds;
 
-        // 控制按钮占右侧固定宽度，文字区让出来
         CGFloat controlsW = self.showsMediaControls ? 114.0 : 0.0;
         _controlsWrap.hidden = !self.showsMediaControls;
         if (self.showsMediaControls) {
@@ -449,7 +421,6 @@ static void DI15OpenBundleID(NSString *bundleID);
             _controlsWrap.frame = CGRectZero;
         }
 
-        // 没有图标时不占位，文字直接从左边开始
         CGFloat textX = _artworkWrap.hidden ? 18.0 : (16.0 + side + 12.0);
         CGFloat textW = w - textX - 16.0 - controlsW;
         if (textW < 40.0) textW = 40.0;
@@ -496,7 +467,6 @@ static void DI15OpenBundleID(NSString *bundleID);
             (int)self.state, self.notificationBundleID ?: @"(无)",
             gDI15NotificationBundleUntil - CFAbsoluteTimeGetCurrent());
 
-    // 岛上显示的是通知时，点击直接跳到对应 App（收起后 30 秒内仍有效）
     BOOL notificationAlive = (self.notificationBundleID.length > 0 &&
                               CFAbsoluteTimeGetCurrent() < gDI15NotificationBundleUntil);
     if (notificationAlive) {
@@ -533,8 +503,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     [self collapseAnimated];
 }
 
-// 背景样式：黑 or 毛玻璃。收起态用毛玻璃会透出壁纸，
-// 所以收起时毛玻璃只给六成不透明度，黑色压到一半，既能看出质感又不至于断开。
 - (void)applyBackgroundForExpanded:(BOOL)expanded animated:(BOOL)animated {
     CGFloat blurAlpha = 0.0;
     CGFloat blackAlpha = 1.0;
@@ -547,9 +515,6 @@ static void DI15OpenBundleID(NSString *bundleID);
             blurAlpha = 0.62;
             blackAlpha = 0.55;
         }
-    } else {
-        blurAlpha = 0.0;
-        blackAlpha = 1.0;
     }
 
     if (animated) {
@@ -578,7 +543,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     CGFloat w = gDI15IslandWidth;
     CGFloat h = gDI15IslandHeight;
     if (bounds.size.width > bounds.size.height) {
-        // 横屏：贴着刘海那一侧，垂直居中
         CGFloat x = gDI15NotchOnLeft ? 0.0 : (bounds.size.width - w);
         return CGRectMake(x, floor((bounds.size.height - h) / 2.0), w, h);
     }
@@ -596,22 +560,16 @@ static void DI15OpenBundleID(NSString *bundleID);
 }
 
 - (void)layoutForWindowBounds:(CGRect)bounds animated:(BOOL)animated {
-    if (self.state == DI15StateExpanded) {
-        CGRect target = [self expandedFrameForBounds:bounds];
-        if (animated) {
-            [UIView animateWithDuration:0.3 animations:^{ self.frame = target; [self layoutIfNeeded]; }];
-        } else {
+    CGRect target = (self.state == DI15StateExpanded) ? [self expandedFrameForBounds:bounds]
+                                                      : [self collapsedFrameForBounds:bounds];
+    if (animated) {
+        [UIView animateWithDuration:0.3 animations:^{
             self.frame = target;
             [self layoutIfNeeded];
-        }
+        }];
     } else {
-        CGRect target = [self collapsedFrameForBounds:bounds];
-        if (animated) {
-            [UIView animateWithDuration:0.3 animations:^{ self.frame = target; [self layoutIfNeeded]; }];
-        } else {
-            self.frame = target;
-            [self layoutIfNeeded];
-        }
+        self.frame = target;
+        [self layoutIfNeeded];
     }
 }
 
@@ -625,7 +583,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     CGRect target = [self expandedFrameForBounds:self.window.bounds];
     [self setContentAlpha:0.0];
 
-    // 先撑开容器，内容快速跟上（硬一点，接近真机手感）
     [UIView animateWithDuration:0.28
                           delay:0.0
          usingSpringWithDamping:0.86
@@ -650,7 +607,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     [_collapseTimer invalidate];
     _collapseTimer = nil;
 
-    // 内容先快速淡出，容器随后回缩
     [UIView animateWithDuration:0.10
                           delay:0.0
                         options:UIViewAnimationOptionCurveEaseIn
@@ -659,7 +615,6 @@ static void DI15OpenBundleID(NSString *bundleID);
     } completion:nil];
 
     self.state = DI15StateCollapsed;
-    // 不清 notificationBundleID：通知收起后点胶囊仍能跳到对应 App
     CGRect target = [self collapsedFrameForBounds:self.window.bounds];
 
     [UIView animateWithDuration:0.26
@@ -709,8 +664,7 @@ static void DI15OpenBundleID(NSString *bundleID);
     if (!CGRectContainsPoint(self.capsule.bounds, local)) return nil;
 
     // 只有展开且显示播放按钮时，才让按钮自己吃点击。
-    // 其余情况必须返回 capsule 本身，返回子视图的话手势识别器收不到事件，
-    // 表现就是「只有点到图标那块才响应」。
+    // 其余情况必须返回 capsule 本身，返回子视图的话手势识别器收不到事件。
     if (self.capsule.showsMediaControls && self.capsule.state == DI15StateExpanded) {
         return [self.capsule hitTest:local withEvent:event];
     }
@@ -721,7 +675,6 @@ static void DI15OpenBundleID(NSString *bundleID);
 
 static DI15Window *gDI15Window = nil;
 static DI15CapsuleView *gDI15Capsule = nil;
-// 通知展示期间的截止时间，用来挡住媒体刷新把通知内容顶掉
 static NSTimeInterval gDI15NotificationUntil = 0;
 static NSTimer *gDI15Ticker = nil;
 static BOOL gDI15DidSetup = NO;
@@ -732,13 +685,11 @@ static BOOL gDI15HookedNotifications = NO;
 static void DI15ApplyMedia(NSString *title, NSString *artist, UIImage *artwork, BOOL playing) {
     if (!gDI15Capsule) return;
 
-    // 通知正在岛上展示时，媒体刷新不能覆盖它
     if (CFAbsoluteTimeGetCurrent() < gDI15NotificationUntil) {
         return;
     }
 
     [gDI15Capsule setTitle:title subtitle:artist image:artwork];
-    // 有效期过了才清掉跳转目标，避免媒体轮询把刚到的通知顶掉
     if (CFAbsoluteTimeGetCurrent() >= gDI15NotificationBundleUntil) {
         gDI15Capsule.notificationBundleID = nil;
     }
@@ -809,7 +760,6 @@ static NSString *DI15SafeString(id value) {
     return nil;
 }
 
-// 用 UIKit 私有的 App 图标接口取图标；拿不到返回 nil（岛上就不显示图标位）
 typedef UIImage *(*DI15AppIconFn)(id, SEL, NSString *, int, CGFloat);
 
 static UIImage *DI15AppIconForBundle(NSString *bundleID) {
@@ -881,14 +831,12 @@ static void DI15ExtractNotification(id request, NSString **titleOut, NSString **
     if (bundleIDOut) *bundleIDOut = bundleID;
 }
 
-// 跳转到对应 App。
-// 全程用 runtime 调用，不声明 @interface —— 只声明不实现的话
-// [Cls method] 会生成 _OBJC_CLASS_$_Cls 引用，链接时找不到符号。
+// 跳转到对应 App。全程用 runtime 调用，不声明 @interface ——
+// 只声明不实现的话 [Cls method] 会生成 _OBJC_CLASS_$_Cls 引用，链接时找不到符号。
 static void DI15OpenBundleID(NSString *bundleID) {
     if (bundleID.length == 0) return;
     DI15Log(@"跳转 App %@", bundleID);
 
-    // 首选 FBSSystemService -openApplication:options:withResult:
     Class fbs = objc_getClass("FBSSystemService");
     SEL sharedSel = NSSelectorFromString(@"sharedService");
     SEL openSel = NSSelectorFromString(@"openApplication:options:withResult:");
@@ -907,7 +855,6 @@ static void DI15OpenBundleID(NSString *bundleID) {
         }
     }
 
-    // 退化：LSApplicationWorkspace -openApplicationWithBundleID:
     Class ls = objc_getClass("LSApplicationWorkspace");
     SEL wsSel = NSSelectorFromString(@"defaultWorkspace");
     SEL lsOpenSel = NSSelectorFromString(@"openApplicationWithBundleID:");
@@ -947,8 +894,6 @@ static void DI15ShowNotification(id request) {
     gDI15Capsule.notificationBundleID = bundleID;
     gDI15NotificationBundleUntil = CFAbsoluteTimeGetCurrent() + 30.0;
 
-    // 通知展示期间冻结媒体刷新，否则后台每 5 秒一次的 nowPlaying 查询
-    // 会把通知内容顶掉、变成居中的时间
     gDI15NotificationUntil = CFAbsoluteTimeGetCurrent() + gDI15NotificationDuration + 1.0;
     DI15Log(@"通知锁定媒体刷新 %.0f 秒", gDI15NotificationDuration + 1.0);
 
@@ -969,8 +914,6 @@ static void DI15ShowNotification(id request) {
 @interface NCNotificationShortLookViewController : NCNotificationViewController
 @end
 
-// 通知中心 / 锁屏里的 ShortLook 也会走 viewWillAppear，
-// 在那里隐藏视图会导致列表里的通知变透明，必须排除
 static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
     if (!vc) return NO;
 
@@ -1007,7 +950,6 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
     @try {
         if (!DI15PrefBool(@"notifyEnabled", YES)) return;
 
-        // 通知中心 / 锁屏里不接管，只让横幅进岛
         if (DI15IsNotificationCenterContext(self)) {
             self.view.hidden = NO;
             self.view.alpha = 1.0;
@@ -1020,12 +962,17 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
         }
         if (!request) return;
 
-        // 只隐藏这个 VC 自己的视图，不碰系统 banner 容器
         self.view.hidden = YES;
         self.view.alpha = 0.0;
 
-        // 系统有时在 viewDidAppear 之后自己又把横幅显示出来（表现为
-        // 岛上内容后面透出一截原生横幅），这里补两刀压住。
+        // 系统横幅的父容器同样会抢触摸，一并关掉交互，
+        // 让整块区域的点击都落到我们的胶囊上。
+        UIView *container = self.view.superview;
+        if (container) {
+            container.userInteractionEnabled = NO;
+        }
+
+        // 系统有时在 viewDidAppear 之后自己又把横幅显示出来
         UIViewController *target = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
@@ -1049,9 +996,12 @@ static BOOL DI15IsNotificationCenterContext(UIViewController *vc) {
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
     @try {
-        // 这里故意不恢复 visible。
-        // 一恢复，横幅收起瞬间原生横幅会闪出来（用户看到的「残影」）。
-        // 复用时 viewWillAppear 会重新判定：通知中心/锁屏场景走强制恢复分支。
+        // 不恢复 visible，否则横幅收起瞬间原生横幅会闪出来（残影）。
+        // 只把容器交互还回去，避免影响系统后续复用这个容器。
+        UIView *container = self.view.superview;
+        if (container) {
+            container.userInteractionEnabled = YES;
+        }
         DI15Log(@"横幅 VC 将消失，保持隐藏");
     } @catch (__unused NSException *exception) {
     }
@@ -1067,7 +1017,6 @@ static BOOL DI15ClassResponds(Class cls, SEL sel) {
     if (!m) return NO;
     const char *enc = method_getTypeEncoding(m);
     if (!enc) return NO;
-    // v20@0:8B16 = 返回 void、一个 BOOL 参数（arm64 BOOL 编码为 B，旧的为 c）
     if (strncmp(enc, "v20@0:8", 7) != 0) return NO;
     return (enc[7] == 'B' || enc[7] == 'c');
 }
@@ -1097,7 +1046,6 @@ static void DI15Relayout(BOOL animated) {
     [gDI15Capsule layoutForWindowBounds:gDI15Window.bounds animated:animated];
 }
 
-// 设置轮询：磁盘读放后台队列，主线程只做比较和重排
 static BOOL gDI15PrefsPolling = NO;
 
 static void DI15CheckPrefsChanged(void) {
@@ -1183,10 +1131,8 @@ static BOOL DI15IsScreenCaptured(void) {
 }
 
 // 是否横屏：只看设备物理方向。
-// SpringBoard 里 UIApplication.statusBarOrientation 和
-// windowScene.interfaceOrientation 实测都恒为 Portrait(1)（见诊断日志
-// 「方向 iface=1 横屏=0 active=428x926」），完全不能用来判断，
-// 所以这里是唯一可靠的信号。
+// SpringBoard 里 statusBarOrientation 与 windowScene.interfaceOrientation
+// 实测恒为 Portrait（诊断日志「方向 iface=1 横屏=0」），不可用。
 static BOOL DI15IsLandscapeNow(void) {
     UIDeviceOrientation dev = [UIDevice currentDevice].orientation;
     if (dev == UIDeviceOrientationLandscapeLeft ||
@@ -1199,14 +1145,12 @@ static BOOL DI15IsLandscapeNow(void) {
         gDI15LastDeviceOrientation = dev;
         return NO;
     }
-    // faceUp / faceDown / unknown：沿用上一次，避免把手机平放当成竖屏
+    // faceUp / faceDown / unknown：沿用上一次
     return (gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeLeft ||
             gDI15LastDeviceOrientation == UIDeviceOrientationLandscapeRight);
 }
 
-// 当前该用的窗口尺寸。
-// UIScreen.bounds 永远返回竖屏 428x926，所以按物理方向自己换宽高，
-// 不依赖任何系统「界面方向」值 —— 那些在 SpringBoard 里都是错的。
+// UIScreen.bounds 永远返回竖屏 428x926，按物理方向自己换宽高
 static CGRect DI15ActiveBounds(void) {
     CGRect base = [UIScreen mainScreen].bounds;
     CGFloat w = base.size.width;
@@ -1219,7 +1163,6 @@ static CGRect DI15ActiveBounds(void) {
 
 static void DI15HandleOrientationChange(void);
 
-// 每秒兜底：漏掉方向通知、或 window frame 没跟上时自愈
 static void DI15SyncOrientationIfNeeded(void) {
     if (!gDI15Window) return;
     CGRect active = DI15ActiveBounds();
@@ -1237,7 +1180,6 @@ static void DI15ApplyVisibility(void) {
     BOOL enabled = (gDI15LastEnabled != 0);
     BOOL hideOnCapture = DI15PrefBool(@"hideWhenCaptured", YES);
     BOOL captured = hideOnCapture ? DI15IsScreenCaptured() : NO;
-    // 横屏不生效：横屏时直接隐藏整个岛
     BOOL hideInLandscape = DI15PrefBool(@"hideInLandscape", YES);
     BOOL landscapeHidden = (gDI15IsLandscape && hideInLandscape);
     BOOL shouldHide = (!enabled) || captured || landscapeHidden;
@@ -1249,7 +1191,7 @@ static void DI15ApplyVisibility(void) {
     }
 }
 
-#pragma mark - 截图时隐藏（全局扫描截图入口）
+#pragma mark - 截图时隐藏
 
 static NSMutableDictionary<NSString *, NSValue *> *gDI15ShotOrigIMPs = nil;
 
@@ -1362,13 +1304,11 @@ static void DI15InstallScreenshotHooks(void) {
     DI15Log(@"截图 hook 完成，共 %ld 个", (long)hooked);
 }
 
-// 统一的方向处理：更新横屏状态、判断刘海在哪侧、重排
 static void DI15HandleOrientationChange(void) {
     if (!gDI15Window) return;
 
     BOOL landscape = DI15IsLandscapeNow();
     UIDeviceOrientation dev = gDI15LastDeviceOrientation;
-    // LandscapeLeft = 设备向左转，刘海在左侧
     gDI15NotchOnLeft = (dev == UIDeviceOrientationLandscapeLeft);
     gDI15IsLandscape = landscape;
 
@@ -1419,15 +1359,16 @@ static void DI15SetupUI(void) {
             gDI15IslandWidth, gDI15IslandHeight, gDI15IslandTop);
 
     DI15Window *win = [[DI15Window alloc] initWithFrame:screen];
-    win.windowLevel = UIWindowLevelStatusBar + 1;
+    // 必须高于系统通知横幅窗口（约 UIWindowLevelAlert），否则：
+    // (1) 横幅黑底从岛后透出（残影）；(2) 点击被横幅容器吃掉。
+    win.windowLevel = UIWindowLevelAlert + 10;
     win.backgroundColor = [UIColor clearColor];
     win.opaque = NO;
 
     UIViewController *rootVC = [[UIViewController alloc] init];
     rootVC.view.backgroundColor = [UIColor clearColor];
-    // 必须 YES：祖先 userInteractionEnabled=NO 会让挂在子视图上的手势识别器
-    // 收不到触摸（表现就是「只有点到图标那块才响应」）。穿透由本 window 的
-    // hitTest 负责，超出胶囊范围直接返回 nil，不会挡到下面的 App。
+    // 必须 YES：祖先 userInteractionEnabled=NO 会让挂在子视图上的手势识别器收不到触摸。
+    // 穿透由本 window 的 hitTest 负责，超出胶囊范围返回 nil。
     rootVC.view.userInteractionEnabled = YES;
     win.rootViewController = rootVC;
 
@@ -1443,11 +1384,11 @@ static void DI15SetupUI(void) {
     gDI15DidSetup = YES;
     gDI15LastEnabled = 1;
 
-    // 建立后立刻按真实方向校正一次
     DI15HandleOrientationChange();
 
-    DI15Log(@"window 建立 scene=%@ capsule=%@",
+    DI15Log(@"window 建立 scene=%@ level=%.0f capsule=%@",
             win.windowScene ? NSStringFromClass([win.windowScene class]) : @"nil",
+            win.windowLevel,
             NSStringFromCGRect(capsule.frame));
 
     __block NSInteger tick = 0;
@@ -1483,7 +1424,6 @@ static void DI15SetupUI(void) {
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]
                                                   usingBlock:^(__unused NSNotification *note) {
-        // 设备方向通知比界面方向早，等一下再读方向
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             DI15HandleOrientationChange();
@@ -1507,7 +1447,7 @@ static void DI15SetupUI(void) {
 static void DI15Bootstrap(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DI15Log(@"========== DynamicIsland15 0.6.5 载入 ==========");
+        DI15Log(@"========== DynamicIsland15 0.6.6 载入 ==========");
         DI15LoadMediaRemote();
 
         if (!DI15PrefBool(@"enabled", YES)) {
@@ -1523,7 +1463,6 @@ static void DI15Bootstrap(void) {
                        dispatch_get_main_queue(), ^{
             if (!gDI15Window) DI15SetupUI();
         });
-        // 通知 hook 晚于 UI 建立，失败不影响岛本身
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             @try {
@@ -1532,7 +1471,6 @@ static void DI15Bootstrap(void) {
                 DI15Log(@"安装通知 hook 异常: %@", exception);
             }
         });
-        // 截图器 hook 更晚一点，确保 SpringBoard 完全就绪
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             @try {
